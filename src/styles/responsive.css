@@ -1,0 +1,268 @@
+@media (min-width: 1450px) {
+  .main-content {
+    padding: 44px;
+  }
+}
+@media (max-width: 1180px) {
+  .page-heading {
+    align-items: flex-start;
+  }
+  .refresh-button kbd {
+    display: none;
+  }
+  .panel-toolbar {
+    flex-wrap: wrap;
+  }
+  .toolbar-controls {
+    width: 100%;
+  }
+  .search-box {
+    flex: 1;
+  }
+  .search-box input {
+    width: 100%;
+  }
+}
+@media (max-width: 1050px) {
+  .activity-row {
+    grid-template-columns: 30px minmax(0, 1fr) 112px 88px 0 108px;
+    padding-inline: 14px;
+  }
+  .activity-row > :nth-child(5) {
+    visibility: hidden;
+  }
+  .sidebar {
+    width: 218px;
+    padding-inline: 14px;
+  }
+  main {
+    margin-left: 218px;
+  }
+  .brand {
+    font-size: 25px;
+    gap: 9px;
+  }
+  .brand-mark {
+    width: 36px;
+    height: 36px;
+  }
+  .brand span {
+    font-size: 8px;
+  }
+  .nav-item {
+    font-size: 13px;
+    padding: 10px 7px;
+  }
+  .main-content {
+    padding: 28px 22px;
+  }
+  .topbar {
+    padding-inline: 22px;
+  }
+  .toast {
+    left: calc(50% + 109px);
+  }
+  .page-heading p {
+    font-size: 14px;
+  }
+}
+@media (max-width: 900px) {
+  .sidebar {
+    width: 194px;
+    padding-inline: 12px;
+  }
+  main {
+    margin-left: 194px;
+  }
+  .brand {
+    font-size: 23px;
+    gap: 7px;
+  }
+  .brand-mark {
+    width: 32px;
+    height: 32px;
+  }
+  .brand span {
+    font-size: 7px;
+  }
+  .command-trigger {
+    font-size: 12px;
+    gap: 6px;
+  }
+  .command-trigger kbd {
+    display: none;
+  }
+  .nav-item {
+    gap: 7px;
+    font-size: 12px;
+  }
+  .nav-label {
+    font-size: 10px;
+  }
+  .project-item {
+    font-size: 13px;
+  }
+  .main-content {
+    padding: 26px 18px;
+  }
+  .topbar {
+    padding-inline: 18px;
+  }
+  .page-heading {
+    flex-wrap: wrap;
+  }
+  h1 {
+    font-size: 32px;
+  }
+  .service-icon {
+    width: 25px;
+    height: 31px;
+  }
+  .service-icon svg {
+    width: 16px;
+  }
+  .stop-button {
+    min-width: 74px;
+    font-size: 11px;
+  }
+  .row-actions {
+    gap: 2px;
+  }
+  .row-actions .icon-button {
+    width: 30px;
+  }
+  .local-machine span:not(.dot) {
+    font-size: 10px;
+  }
+  .live-status {
+    font-size: 11px;
+  }
+  .toast {
+    left: calc(50% + 97px);
+  }
+}
+@media (max-width: 680px) {
+  .app-shell {
+    display: block;
+  }
+  .sidebar {
+    position: static;
+    width: 100%;
+    padding: 18px;
+  }
+  .brand {
+    margin-bottom: 18px;
+    font-size: 27px;
+  }
+  .brand span {
+    font-size: 9px;
+  }
+  .sidebar-bottom,
+  .project-nav,
+  .project-label,
+  .nav-label,
+  .command-trigger {
+    display: none;
+  }
+  .sidebar nav {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+  .nav-item {
+    width: auto;
+    min-height: 38px;
+    margin: 0;
+    font-size: 12px;
+  }
+  .nav-item .nav-count {
+    display: none;
+  }
+  main {
+    margin-left: 0;
+  }
+  .topbar {
+    padding: 12px 16px;
+    min-height: 50px;
+  }
+  .topbar-right {
+    gap: 2px;
+  }
+  .live-status {
+    font-size: 10px;
+  }
+  .main-content {
+    padding: 26px 16px;
+  }
+  h1 {
+    font-size: 34px;
+  }
+  .page-heading p {
+    font-size: 15px;
+  }
+  .panel-toolbar {
+    padding: 16px 12px;
+  }
+  .toolbar-controls {
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+  .search-box {
+    min-width: 200px;
+  }
+  .group-heading {
+    padding: 12px;
+  }
+  .row-actions {
+    grid-column: 3;
+    grid-row: 1/3;
+  }
+  .panel-footer {
+    padding: 12px;
+  }
+  .toast {
+    left: 50%;
+    width: calc(100% - 32px);
+    max-width: none;
+  }
+  .details-content dl {
+    grid-template-columns: 1fr;
+    gap: 6px;
+  }
+  .details-content dd {
+    margin-bottom: 12px;
+  }
+  .modal {
+    width: calc(100vw - 36px);
+  }
+  .modal-header,
+  .details-content,
+  .confirm-content {
+    padding: 18px;
+  }
+  .history-row {
+    flex-wrap: wrap;
+    align-items: flex-start;
+  }
+  .history-row time {
+    margin-left: 52px;
+  }
+  .palette-ports {
+    display: block;
+    margin-left: 0 !important;
+    margin-top: 5px;
+  }
+  .palette-footer {
+    padding-inline: 15px;
+    font-size: 10px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}

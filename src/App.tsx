@@ -1,28 +1,30 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity as ActivityIcon,
-  Command,
-  Laptop,
+  ListCollapse,
   Pause,
   Play,
   RefreshCw,
-  ShieldCheck,
   TriangleAlert,
   X,
 } from "lucide-react";
 import * as api from "./api";
-import type { Service, StopRequest, View } from "./types";
-import { isOld, resistantKey, visibleServices } from "./services";
+import type { Service, Settings, StopRequest, View } from "./types";
+import { groupServices, isOld, stopPlan, visibleServices } from "./services";
 import { heading } from "./navigation";
 import { useInventory } from "./hooks/useInventory";
+import { useAndroid } from "./hooks/useAndroid";
 import { useHistory } from "./hooks/useHistory";
 import { useShortcuts } from "./hooks/useShortcuts";
 import { useTheme } from "./hooks/useTheme";
 import { useSettings } from "./hooks/useSettings";
+import { useStopRunner } from "./hooks/useStopRunner";
 import { Sidebar } from "./components/Sidebar";
-import { Overview } from "./components/Overview";
+import { ViewChips } from "./components/ViewChips";
 import { ServicesPanel } from "./components/ServicesPanel";
 import { ProcessesPanel } from "./components/ProcessesPanel";
+import { AndroidPanel } from "./components/AndroidPanel";
+import { needsAttention } from "./android";
 import { ActivityPanel } from "./components/ActivityPanel";
 import { ServiceDetails } from "./components/ServiceDetails";
 import { StopConfirmation } from "./components/StopConfirmation";
@@ -37,23 +39,22 @@ export default function App() {
   const [paused, setPaused] = useState(false);
   const [details, setDetails] = useState<Service | null>(null);
   const [confirm, setConfirm] = useState<StopRequest | null>(null);
-  const [resistant, setResistant] = useState<Set<string>>(new Set());
-  const [busy, setBusy] = useState<string | null>(null);
   const [palette, setPalette] = useState(false);
   const [paletteQuery, setPaletteQuery] = useState("");
   const [toast, setToast] = useState("");
   const [sort, setSort] = useState<"project" | "age">("project");
   const searchRef = useRef<HTMLInputElement>(null);
-  const { snapshot, loading, error, refresh, now, latest } = useInventory({
+  const { activity, record, clear } = useHistory();
+  const runner = useStopRunner({ setToast, record });
+  const { stopping: busy, resistant } = runner;
+  const { snapshot, loading, error, refresh, now } = useInventory({
     paused,
     busy: busy !== null,
   });
-  const { activity, record, clear } = useHistory();
+  const android = useAndroid({ active: view === "android", paused });
   const { preference: theme, setPreference: setTheme } = useTheme();
   const { settings, save: saveSettings } = useSettings();
   const { reviewHours } = settings;
-  const latestLanguage = useRef(settings.language);
-  latestLanguage.current = settings.language;
   const t = messages[settings.language] ?? messages.en;
   useEffect(() => {
     document.documentElement.lang = settings.language;
@@ -67,13 +68,27 @@ export default function App() {
       setToast(String(e));
     }
   }
+  const simple = settings.simpleView;
+  async function setTrayMetrics(trayMetrics: Settings["trayMetrics"]) {
+    try {
+      await saveSettings({ ...settings, trayMetrics });
+    } catch (e) {
+      setToast(String(e));
+    }
+  }
+  async function setSimple(simpleView: boolean) {
+    try {
+      await saveSettings({ ...settings, simpleView });
+    } catch (e) {
+      setToast(String(e));
+    }
+  }
   const services = useMemo(() => snapshot?.services ?? [], [snapshot]);
   const devServices = services.filter(
     (s) => s.kind === "process" || s.kind === "docker",
   );
   const oldServices = services.filter((s) => isOld(s, reviewHours));
   const projects = [...new Set(devServices.map((s) => s.project))].sort();
-  const ports = new Set(devServices.flatMap((s) => s.ports));
   useShortcuts({
     palette: () => {
       setPalette((p) => !p);
@@ -87,17 +102,18 @@ export default function App() {
     const t = setTimeout(() => setToast(""), 6500);
     return () => clearTimeout(t);
   }, [toast]);
-  // "Arrêter…" from the menu bar: confirm on a fresh inventory.
+  // A figure of the menu bar: show the view that details it.
   useEffect(() => {
     if (!api.native) return;
-    const unlisten = api.onConfirmStop(async (id) => {
-      const fresh = (await refresh()) ?? latest.current;
-      const service = fresh?.services.find((s) => s.id === id);
-      if (service) setConfirm({ service, force: false, scope: "service" });
-      else setToast(messages[latestLanguage.current].page.gone);
+    const unlisten = api.onNavigate((next) => {
+      if (next === "processes") {
+        setView("processes");
+        setProject("");
+        setQuery("");
+      }
     });
     return () => void unlisten.then((stop) => stop());
-  }, [refresh, latest]);
+  }, []);
   const groups = useMemo(() => {
     const visible = visibleServices(
       services,
@@ -106,17 +122,7 @@ export default function App() {
       project,
       reviewHours,
     );
-    const map = new Map<string, Service[]>();
-    const items = [...visible].sort((a, b) =>
-      sort === "age"
-        ? b.elapsedSeconds - a.elapsedSeconds
-        : a.project.localeCompare(b.project) || a.ports[0] - b.ports[0],
-    );
-    for (const s of items) {
-      const key = sort === "age" ? t.page.byAge : s.project;
-      map.set(key, [...(map.get(key) ?? []), s]);
-    }
-    return { visible, entries: [...map.entries()] };
+    return { visible, entries: groupServices(visible, sort, t.page.byAge) };
   }, [services, view, query, project, reviewHours, sort, t]);
   function navigate(next: View) {
     setView(next);
@@ -147,67 +153,37 @@ export default function App() {
   }
 
   async function stop(request: StopRequest) {
-    const { service: s, force, scope, group } = request;
-    const key = resistantKey(scope, group?.name ?? s.id);
     setConfirm(null);
-    setBusy(group ? key : s.id);
-    try {
-      const result = group
-        ? await api.stopServices(
-            group.members.map((m) => m.id),
-            force,
-          )
-        : await api.stop(s.id, force, scope);
-      setToast(result.message);
-      const composeProjects = new Set(
-        (group?.members ?? [s]).map((m) => m.composeProject),
-      );
-      const affected = group
-        ? services
-            .filter(
-              (x) =>
-                group.members.some((m) => m.id === x.id) ||
-                (x.composeProject && composeProjects.has(x.composeProject)),
+    const plan = stopPlan(request, services, t);
+    const result = await runner.run({
+      marks: [plan.mark],
+      keys: [plan.key],
+      call: () =>
+        request.scope === "project"
+          ? api.stopServices(
+              request.members.map((m) => m.id),
+              request.force,
             )
-            .flatMap((x) => x.ports)
-        : scope === "group"
-          ? s.launchGroup.flatMap((p) => p.ports)
-          : scope === "compose"
-            ? services
-                .filter((x) => x.composeProject === s.composeProject)
-                .flatMap((x) => x.ports)
-            : s.ports;
-      record({
-        name: group
-          ? t.page.historyProject(group.name)
-          : scope === "group"
-            ? t.page.historyGroup(s.name)
-            : scope === "compose"
-              ? t.page.historyCompose(s.composeProject ?? "")
-              : s.name,
-        ports: [...new Set(affected)].sort((a, b) => a - b),
-        message: result.message,
-        success: result.stopped,
-      });
-      setResistant((ids) => {
-        const next = new Set(ids);
-        if (result.stopped) next.delete(key);
-        else next.add(key);
-        return next;
-      });
-      if (result.stopped) setDetails(null);
-      await refresh();
-    } catch (e) {
-      setToast(String(e));
-    } finally {
-      setBusy(null);
-    }
+          : api.stop(request.service.id, request.force, request.scope),
+      entry: { name: plan.historyName, ports: plan.freed },
+    });
+    if (!result) return;
+    if (result.stopped) setDetails(null);
+    await refresh();
   }
   const lastScan = snapshot
     ? Math.max(0, Math.floor((now - snapshot.scannedAt) / 1000))
     : null;
   const stale = lastScan !== null && lastScan > 30;
   const page = heading(view, reviewHours, t);
+  // The only count of these views: their panel has no title of its own.
+  const counted =
+    view === "system"
+      ? groups.visible.length
+      : view === "history"
+        ? activity.length
+        : 0;
+  const headingCount = counted > 0 ? counted : null;
 
   return (
     <I18nProvider language={settings.language}>
@@ -217,9 +193,9 @@ export default function App() {
             view,
             project,
             projects,
-            services,
             devServices,
             oldServices,
+            reviewHours,
             theme,
             navigate,
             setPalette,
@@ -230,16 +206,14 @@ export default function App() {
             setTheme,
             language: settings.language,
             setLanguage,
+            android: android.snapshot && {
+              count: android.snapshot.devices.length,
+              attention: android.snapshot.devices.filter(needsAttention).length,
+            },
           }}
         />
         <main>
           <header className="topbar" data-tauri-drag-region="deep">
-            <div className="breadcrumb">
-              <Laptop aria-hidden="true" size={16} />
-              <span>{t.common.thisMac}</span>
-              <span>/</span>
-              <strong>{t.views[view]}</strong>
-            </div>
             <div className="topbar-right">
               <span className={`live-status ${paused || stale ? "muted" : ""}`}>
                 <span
@@ -254,6 +228,15 @@ export default function App() {
                       : t.topbar.live}
               </span>
               <button
+                className="view-toggle"
+                aria-pressed={simple}
+                title={t.topbar.simpleViewHelp}
+                onClick={() => void setSimple(!simple)}
+              >
+                <ListCollapse aria-hidden="true" size={15} />
+                {t.topbar.simpleView}
+              </button>
+              <button
                 className="icon-button"
                 aria-label={paused ? t.topbar.resume : t.topbar.pause}
                 onClick={() => setPaused(!paused)}
@@ -266,26 +249,46 @@ export default function App() {
               </button>
             </div>
           </header>
-          <div className="main-content">
+          <div className={`main-content ${simple ? "simple" : ""}`}>
             <section className="page-heading">
               <div>
-                <div className="eyebrow">{t.page.eyebrow}</div>
-                <h1>{page.title}</h1>
+                <h1>
+                  {page.title}
+                  {headingCount !== null && (
+                    <span className="count-badge heading-count">
+                      {headingCount}
+                    </span>
+                  )}
+                </h1>
                 <p>{page.description}</p>
               </div>
-              <button
-                className="refresh-button"
-                onClick={() => void refresh()}
-                disabled={loading || !api.native}
-              >
-                <RefreshCw
-                  aria-hidden="true"
-                  size={16}
-                  className={loading ? "spin" : ""}
-                />
-                {loading ? t.page.scanning : t.page.refresh}
-                <kbd>⌘ R</kbd>
-              </button>
+              {/* History and Settings have nothing to scan. */}
+              {view !== "history" && view !== "settings" && (
+                <button
+                  className="refresh-button"
+                  onClick={() =>
+                    void (view === "android" ? android.refresh() : refresh())
+                  }
+                  disabled={
+                    (view === "android" ? android.loading : loading) ||
+                    !api.native
+                  }
+                >
+                  <RefreshCw
+                    aria-hidden="true"
+                    size={16}
+                    className={
+                      (view === "android" ? android.loading : loading)
+                        ? "spin"
+                        : ""
+                    }
+                  />
+                  {(view === "android" ? android.loading : loading)
+                    ? t.page.scanning
+                    : t.page.refresh}
+                  <kbd>⌘ R</kbd>
+                </button>
+              )}
             </section>
             {!api.native && (
               <div className="notice warning-notice">
@@ -318,29 +321,47 @@ export default function App() {
             ))}
             {view === "processes" && (
               <ProcessesPanel
-                {...{ paused, services, busy, setBusy, setToast, record }}
+                {...{
+                  paused,
+                  services,
+                  busy,
+                  resistant,
+                  runStop: runner.run,
+                  simple,
+                }}
               />
+            )}
+            {view === "android" && (
+              <>
+                {android.error && (
+                  <div className="notice error-notice" role="alert">
+                    <TriangleAlert aria-hidden="true" size={18} />
+                    <div>
+                      <strong>{t.page.scanFailed}</strong>
+                      <p>{android.error}</p>
+                    </div>
+                    <button onClick={() => void android.refresh()}>
+                      {t.page.retry}
+                    </button>
+                  </div>
+                )}
+                <AndroidPanel
+                  snapshot={android.snapshot}
+                  refresh={android.refresh}
+                  setToast={setToast}
+                  copy={copy}
+                />
+              </>
             )}
             {view !== "history" &&
               view !== "settings" &&
-              view !== "processes" && (
+              view !== "processes" &&
+              view !== "android" && (
                 <>
-                  <Overview
-                    {...{
-                      snapshot,
-                      ports,
-                      services,
-                      oldServices,
-                      view,
-                      navigate,
-                      reviewHours,
-                    }}
-                  />
                   <ServicesPanel
                     {...{
                       project,
                       view,
-                      visible: groups.visible,
                       query,
                       setQuery,
                       searchRef,
@@ -355,18 +376,22 @@ export default function App() {
                       setConfirm,
                       open,
                       reviewHours,
+                      simple,
                     }}
+                    filters={
+                      view !== "system" && (
+                        <ViewChips
+                          {...{
+                            view,
+                            devServices,
+                            oldServices,
+                            navigate,
+                            reviewHours,
+                          }}
+                        />
+                      )
+                    }
                   />
-                  <div className="access-legend">
-                    <span>
-                      <span className="dot green" />
-                      {t.page.legendLocal}
-                    </span>
-                    <span>
-                      <span className="dot amber" />
-                      {t.page.legendNetwork}
-                    </span>
-                  </div>
                 </>
               )}
             {view === "history" && (
@@ -375,7 +400,7 @@ export default function App() {
             {view === "settings" && (
               <SettingsPanel
                 settings={settings}
-                setLanguage={(language) => void setLanguage(language)}
+                setTrayMetrics={(value) => void setTrayMetrics(value)}
                 save={async (next) => {
                   const saved = await saveSettings(next);
                   void refresh();
@@ -383,16 +408,6 @@ export default function App() {
                 }}
               />
             )}
-            <footer className="workspace-footer">
-              <span>
-                <ShieldCheck aria-hidden="true" size={14} />
-                {t.page.footer}
-              </span>
-              <button className="text-button" onClick={() => setPalette(true)}>
-                <Command aria-hidden="true" size={13} />
-                {t.page.footerActions} <kbd>⌘ K</kbd>
-              </button>
-            </footer>
           </div>
         </main>
         {details && (
@@ -409,7 +424,12 @@ export default function App() {
             editor={settings.editor}
           />
         )}
-        {confirm && <StopConfirmation {...{ confirm, setConfirm, stop }} />}
+        {confirm && (
+          <StopConfirmation
+            plan={stopPlan(confirm, services, t)}
+            {...{ confirm, setConfirm, stop }}
+          />
+        )}
         {palette && (
           <CommandPalette
             {...{

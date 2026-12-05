@@ -1,0 +1,511 @@
+/* Programme guide: every service is a channel, its port the number, its
+   lifetime a block running up to the now line. */
+.view-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+.view-toggle:hover {
+  color: var(--text);
+  border-color: var(--muted);
+}
+.view-toggle[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--text);
+}
+.view-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+.chip:hover {
+  color: var(--text);
+  border-color: var(--muted);
+}
+.chip[aria-pressed="true"] {
+  border-color: var(--text);
+  color: var(--text);
+  box-shadow: inset 0 -3px 0 var(--accent);
+}
+.chip-count {
+  font-family: "JetBrains Mono Variable", monospace;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+.chip-key,
+.review-key {
+  display: inline-block;
+  flex-shrink: 0;
+  width: 8px;
+  height: 8px;
+  background: var(--yellow);
+}
+/* Rows of the guide and of the simplified list share one grid. */
+.table-heading,
+.service-row {
+  display: grid;
+  align-items: center;
+  padding: 0 14px;
+}
+.table-heading.guide,
+.service-row.guide {
+  grid-template-columns: 74px minmax(170px, 0.9fr) minmax(0, 1.4fr) 108px;
+}
+.table-heading.simple,
+.service-row.simple {
+  grid-template-columns: 120px minmax(0, 1fr) 210px 108px;
+}
+.table-heading {
+  min-height: 34px;
+  border-block: 1px solid var(--line);
+  background: var(--head);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+}
+.table-heading.guide {
+  min-height: 46px;
+}
+.table-heading > span:last-child {
+  text-align: right;
+}
+.axis {
+  position: relative;
+  align-self: stretch;
+  margin-right: 12px;
+  text-transform: none;
+  letter-spacing: 0;
+}
+.tick {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--rule);
+}
+.axis .tick {
+  background: var(--line);
+}
+.axis .tick > span {
+  position: absolute;
+  left: 6px;
+  bottom: 7px;
+  z-index: 3;
+  padding-right: 3px;
+  background: var(--head);
+  font-family: "JetBrains Mono Variable", monospace;
+  font-size: 10.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.threshold-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 2;
+  width: 1px;
+  background: var(--yellow);
+}
+:root:not([data-theme="dark"]) .threshold-line {
+  background: var(--text);
+}
+.axis .threshold-line > span {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text);
+  font-size: 10.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.now-line {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 3;
+  width: 2px;
+  background: var(--now);
+}
+.axis .now-line > span {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  padding: 2px 6px;
+  background: var(--now);
+  color: #fff;
+  font-family: "JetBrains Mono Variable", monospace;
+  font-size: 10.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.service-row {
+  min-height: 62px;
+  border-bottom: 1px solid var(--rule);
+}
+.service-row.simple {
+  min-height: 46px;
+}
+.service-row:hover {
+  background: var(--surface-hover);
+}
+.ident-cell {
+  padding-right: 12px;
+}
+.ident {
+  --tone: var(--raise);
+  --tone-ink: var(--text);
+  display: inline-grid;
+  place-items: center;
+  min-width: 56px;
+  height: 34px;
+  padding: 0 6px;
+  border: 0;
+  background: var(--tone);
+  color: var(--tone-ink);
+  font-family: "JetBrains Mono Variable", monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 14px;
+  font-weight: 700;
+}
+.ident.server {
+  --tone: var(--mint);
+  --tone-ink: var(--ink);
+}
+.ident.container {
+  --tone: var(--blue);
+  --tone-ink: #fff;
+}
+.ident.review {
+  --tone: var(--yellow);
+  --tone-ink: var(--ink);
+}
+.ident.tool {
+  --tone: var(--tool-block);
+  --tone-ink: var(--text);
+}
+button.ident:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.ident.static {
+  cursor: default;
+}
+/* The simplified list keeps the identity as a small square. */
+.service-row.simple .ident {
+  display: inline-flex;
+  gap: 9px;
+  min-width: 0;
+  height: auto;
+  padding: 0;
+  background: transparent;
+  color: var(--text);
+}
+.service-row.simple .ident::before {
+  content: "";
+  width: 10px;
+  height: 10px;
+  background: var(--tone);
+}
+.service-row.simple .ident.tool::before {
+  box-shadow: inset 0 0 0 1px var(--muted);
+}
+.service-name {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 8px 12px 8px 0;
+}
+.name-line {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+.name-line > span {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.name-button {
+  display: block;
+  flex-shrink: 0;
+  font-stretch: 92%;
+  color: var(--text);
+  font-size: 14.5px;
+  font-weight: 700;
+  text-align: left;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+.service-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 10px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.access {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.service-meta .resources {
+  color: var(--quiet);
+  font-family: "JetBrains Mono Variable", monospace;
+  font-size: 11px;
+}
+.service-command {
+  overflow: hidden;
+  color: var(--quiet);
+  font-size: 10.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.port-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 2px;
+}
+.port {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 5px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 500;
+}
+.port:hover {
+  border-color: var(--text);
+}
+.port.static,
+.port.static:hover {
+  border-style: dashed;
+  border-color: var(--line);
+  color: var(--muted);
+  cursor: default;
+}
+.track {
+  position: relative;
+  align-self: stretch;
+  min-height: 62px;
+  margin-right: 12px;
+  /* A narrow guide drops the block's name before its duration and status. */
+  container-type: inline-size;
+}
+.block {
+  position: absolute;
+  top: 50%;
+  right: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+  padding: 0 9px;
+  overflow: hidden;
+  transform: translateY(-50%);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.block .mono {
+  font-size: 11.5px;
+}
+.block.server {
+  background: var(--server-block);
+  box-shadow: inset 2px 0 0 var(--mint);
+}
+.block.container {
+  background: var(--container-block);
+}
+.block.review {
+  background: var(--yellow);
+  color: var(--ink);
+}
+.block.tool {
+  background: var(--tool-block);
+}
+.block-arrow {
+  width: 0;
+  height: 0;
+  border-block: 5px solid transparent;
+  border-right: 7px solid currentColor;
+}
+.block-outside {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--muted);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+.age {
+  display: grid;
+  grid-template-columns: 76px 1fr;
+  align-items: center;
+  gap: 12px;
+}
+.age-meter {
+  display: flex;
+  height: 6px;
+  background: var(--rule);
+}
+.age-meter > span {
+  background: var(--meter);
+}
+.age.review .age-meter > span {
+  background: var(--yellow);
+}
+.age-value {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: "JetBrains Mono Variable", monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.guide-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 20px;
+  padding: 12px 18px;
+  border-top: 1px solid var(--rule);
+  color: var(--muted);
+  font-size: 12px;
+}
+.guide-legend > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.key {
+  display: inline-block;
+  flex-shrink: 0;
+  width: 10px;
+  height: 10px;
+}
+.key.server {
+  background: var(--mint);
+}
+.key.container {
+  background: var(--blue);
+}
+.key.review {
+  background: var(--yellow);
+}
+.key-block {
+  width: 18px;
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.key-block.server {
+  background: var(--server-block);
+  box-shadow: inset 2px 0 0 var(--mint);
+}
+.key-block.container {
+  background: var(--container-block);
+}
+.key.now {
+  width: 2px;
+  height: 14px;
+  background: var(--now);
+}
+.legend-window {
+  margin-left: auto;
+}
+/* The chips stand in for the panel title. */
+.panel-toolbar .view-chips {
+  margin-bottom: 0;
+}
+.threshold-short,
+.now-short {
+  display: none;
+}
+@container (max-width: 260px) {
+  .block-label {
+    display: none;
+  }
+}
+@media (max-width: 1050px) {
+  .table-heading.guide,
+  .service-row.guide {
+    grid-template-columns: 70px minmax(150px, 1fr) minmax(0, 1fr) 96px;
+    padding-inline: 12px;
+  }
+  .table-heading.simple,
+  .service-row.simple {
+    grid-template-columns: 100px minmax(0, 1fr) 170px 96px;
+    padding-inline: 12px;
+  }
+  .age {
+    grid-template-columns: 56px 1fr;
+  }
+  .legend-window {
+    margin-left: 0;
+  }
+  .service-command,
+  .service-meta .resources {
+    display: none;
+  }
+}
+@media (max-width: 900px) {
+  .service-command {
+    display: none;
+  }
+  .table-heading.guide,
+  .service-row.guide {
+    grid-template-columns: 64px minmax(130px, 1fr) minmax(0, 0.9fr) 86px;
+  }
+  .ident {
+    min-width: 50px;
+    font-size: 12.5px;
+  }
+  /* Only the first hour stays: the now chip carries the right end. */
+  .axis .tick:not(.first) > span {
+    display: none;
+  }
+  .threshold-text,
+  .now-full {
+    display: none;
+  }
+  .threshold-short,
+  .now-short {
+    display: inline;
+  }
+}

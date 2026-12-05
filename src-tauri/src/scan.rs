@@ -3,6 +3,7 @@ use crate::tr;
 use crate::{
     docker, lineage,
     model::{Service, Snapshot},
+    policy,
     process::{self, output},
     project,
     settings::{self, Settings},
@@ -212,20 +213,6 @@ pub fn daemon(command: &str) -> Option<&'static str> {
     })
 }
 
-/// Processes of container engines that publish container ports on the host:
-/// Docker Desktop, OrbStack, Colima / Lima, Rancher Desktop.
-const ENGINES: &[&str] = &[
-    "com.docker",
-    "Docker",
-    "OrbStack",
-    "limactl",
-    "Rancher Desktop",
-];
-
-pub fn container_engine(name: &str) -> bool {
-    ENGINES.iter().any(|engine| name.starts_with(engine))
-}
-
 /// Web framework of a Node process, from its arguments rather than a
 /// substring: "/Users/a/invite/server.js" is not Vite.
 pub fn framework(command: &str) -> Option<&'static str> {
@@ -261,10 +248,8 @@ pub fn classify(
     extra: &[String],
     local_build: bool,
 ) -> Classification {
-    let is_docker = container_engine(name);
-    let native_path = command.starts_with("/System/")
-        || command.starts_with("/usr/libexec/")
-        || command.starts_with("/usr/sbin/");
+    let is_docker = policy::container_engine(name);
+    let native_path = policy::macos_service(command);
     let lower = name.to_ascii_lowercase();
     let daemon = daemon(command);
     let development = !is_docker
@@ -284,10 +269,7 @@ pub fn classify(
         },
         stoppable: !protected,
         reason: protected.then_some(match daemon {
-            _ if is_docker => l(
-                "The container engine is protected. Stop the relevant container.",
-                "Le moteur de conteneurs est protégé. Arrêtez le conteneur concerné.",
-            ),
+            _ if is_docker => policy::container_engine_reason(),
             Some("Gradle") => l(
                 "Protected Gradle daemon: run ./gradlew --stop from the project to stop it.",
                 "Démon Gradle protégé : lancez ./gradlew --stop depuis le projet pour l’arrêter.",
@@ -375,7 +357,7 @@ pub fn snapshot_with(settings: &Settings) -> Result<Snapshot, String> {
             continue;
         };
         let cwd = cwds.remove(&listener.pid).unwrap_or_default();
-        let is_docker = container_engine(&listener.name);
+        let is_docker = policy::container_engine(&listener.name);
         let ports: Vec<u16> = listener
             .ports
             .into_iter()
@@ -505,10 +487,8 @@ mod tests {
             "limactl",
             "Rancher Desktop",
         ] {
-            assert!(container_engine(engine), "{engine}");
             assert!(!classify(engine, "/x", 501, 501, false, &[], false).stoppable);
         }
-        assert!(!container_engine("node"));
     }
     #[test]
     fn development_program_names() {

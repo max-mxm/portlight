@@ -7,9 +7,12 @@ import { CommandPalette } from "./CommandPalette";
 import { ServiceDetails } from "./ServiceDetails";
 import { ServiceRow } from "./ServiceRow";
 import { ServicesPanel } from "./ServicesPanel";
+import { ViewChips } from "./ViewChips";
 import { ProcessesPanel } from "./ProcessesPanel";
 import { StopConfirmation } from "./StopConfirmation";
-import { I18nProvider } from "../i18n";
+import { I18nProvider, messages } from "../i18n";
+import { stopPlan } from "../services";
+import type { StopRequest } from "../types";
 import * as api from "../api";
 
 // Sensors changed by a test, applied to the next snapshots.
@@ -20,7 +23,7 @@ vi.mock("../hooks/useActivity", () => ({
   useActivity: () => {
     const snapshot = activity();
     Object.assign(snapshot.system.sensors, live.sensors);
-    return { snapshot, error: "", refresh: vi.fn() };
+    return { snapshot, history: [], error: "", refresh: vi.fn() };
   },
 }));
 vi.mock("../api", async (original) => ({
@@ -32,6 +35,29 @@ vi.mock("../api", async (original) => ({
   }),
 }));
 
+/** The confirmation of a stop, planned like the window does. */
+const confirmation = (confirm: StopRequest, stop = vi.fn()) =>
+  render(
+    <StopConfirmation
+      confirm={confirm}
+      plan={stopPlan(
+        confirm,
+        confirm.scope === "project" ? confirm.members : [confirm.service],
+        messages.en,
+      )}
+      setConfirm={vi.fn()}
+      stop={stop}
+    />,
+  );
+
+/** Props of the Processes view; its stops run through `runStop`. */
+const processes = (runStop = vi.fn(async (run) => run.call())) => ({
+  paused: false,
+  busy: null,
+  resistant: new Set<string>(),
+  runStop,
+});
+
 const group = [
   { pid: 40, name: "node pnpm", command: "node /x/pnpm dev", ports: [] },
   { pid: 42, name: "next-server", command: "next-server", ports: [3000] },
@@ -41,13 +67,7 @@ describe("Confirmation d’arrêt", () => {
   it("liste les processus du groupe et la commande équivalente", () => {
     const stop = vi.fn().mockResolvedValue(undefined);
     const service = fixture({ launchGroup: group });
-    render(
-      <StopConfirmation
-        confirm={{ service, force: false, scope: "group" }}
-        setConfirm={vi.fn()}
-        stop={stop}
-      />,
-    );
+    confirmation({ service, force: false, scope: "group" }, stop);
     expect(
       screen.getByRole("heading", {
         name: "Stop the launcher and its processes?",
@@ -57,6 +77,8 @@ describe("Confirmation d’arrêt", () => {
     expect(members.textContent).toContain("node pnpm");
     expect(members.textContent).toContain(":3000");
     expect(screen.getByText("kill -TERM 40 42")).toBeTruthy();
+    // Return answers Cancel by default.
+    expect(document.activeElement?.textContent).toBe("Cancel");
     fireEvent.click(screen.getByRole("button", { name: "Stop 2 processes" }));
     expect(stop).toHaveBeenCalledWith({
       service,
@@ -82,7 +104,6 @@ describe("Groupe de projet", () => {
       <ServicesPanel
         project=""
         view="all"
-        visible={[web, db]}
         query=""
         setQuery={vi.fn()}
         searchRef={{ current: null }}
@@ -91,8 +112,8 @@ describe("Groupe de projet", () => {
         loading={false}
         snapshot={null}
         groups={[
-          ["shop", [web, db]],
-          ["blog", []],
+          { id: "shop", name: "shop", items: [web, db] },
+          { id: "blog", name: "blog", items: [] },
         ]}
         busy={null}
         resistant={resistant}
@@ -100,23 +121,24 @@ describe("Groupe de projet", () => {
         setConfirm={setConfirm}
         open={vi.fn()}
         reviewHours={8}
+        simple={false}
       />,
     );
   it("replie et déplie un groupe, puis tous les groupes", () => {
     localStorage.clear();
     renderPanel();
     const toggle = screen.getByRole("button", { name: /^shop\s*2 services$/ });
-    expect(screen.getByText("shop-db-1")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "shop-db-1" })).toBeTruthy();
     fireEvent.click(toggle);
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    expect(screen.queryByText("shop-db-1")).toBeNull();
+    expect(screen.queryByRole("button", { name: "shop-db-1" })).toBeNull();
     // One group still open: the toolbar offers to fold them all.
     fireEvent.click(
       screen.getByRole("button", { name: "Collapse all groups" }),
     );
-    expect(screen.queryByText("shop-db-1")).toBeNull();
+    expect(screen.queryByRole("button", { name: "shop-db-1" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Expand all groups" }));
-    expect(screen.getByText("shop-db-1")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "shop-db-1" })).toBeTruthy();
     localStorage.clear();
   });
   it("arrête le groupe, puis force seulement les processus", () => {
@@ -124,27 +146,25 @@ describe("Groupe de projet", () => {
     renderPanel(setConfirm);
     fireEvent.click(screen.getAllByRole("button", { name: "Stop group" })[0]);
     expect(setConfirm).toHaveBeenCalledWith({
-      service: web,
-      force: false,
       scope: "project",
-      group: { name: "shop", members: [web, db] },
+      name: "shop",
+      members: [web, db],
+      force: false,
     });
     const forced = vi.fn();
     renderPanel(forced, new Set(["project:shop"]));
     fireEvent.click(screen.getByRole("button", { name: "Force stop" }));
-    expect(forced.mock.calls[0][0].group.members).toEqual([web]);
+    expect(forced.mock.calls[0][0].members).toEqual([web]);
   });
   it("confirme avec la commande Docker groupée", () => {
     const stop = vi.fn().mockResolvedValue(undefined);
-    const confirm = {
-      service: web,
+    const confirm: StopRequest = {
+      scope: "project",
+      name: "shop",
+      members: [web, db],
       force: false,
-      scope: "project" as const,
-      group: { name: "shop", members: [web, db] },
     };
-    render(
-      <StopConfirmation confirm={confirm} setConfirm={vi.fn()} stop={stop} />,
-    );
+    confirmation(confirm, stop);
     expect(
       screen.getByRole("heading", { name: "Stop the shop group?" }),
     ).toBeTruthy();
@@ -225,6 +245,10 @@ describe("Ligne de service", () => {
         onOpen={onOpen}
         busy={false}
         disabled={false}
+        simple={false}
+        hours={10}
+        ticks={[]}
+        scannedAt={Date.now()}
       />,
     );
     fireEvent.click(
@@ -238,6 +262,97 @@ describe("Ligne de service", () => {
       screen.getByTitle("Port 5432: service without a web page"),
     ).toBeTruthy();
     expect(screen.getByText("0.4% · 180 MB")).toBeTruthy();
+  });
+});
+
+describe("Vue simplifiée", () => {
+  const row = (elapsedSeconds: number) =>
+    render(
+      <ServiceRow
+        service={fixture({ ports: [3000], elapsedSeconds })}
+        reviewHours={8}
+        onDetails={vi.fn()}
+        onStop={vi.fn()}
+        onOpen={vi.fn()}
+        busy={false}
+        disabled={false}
+        simple
+        hours={10}
+        ticks={[]}
+        scannedAt={Date.now()}
+      />,
+    );
+  it("remplit la jauge d’âge jusqu’au seuil, puis signale la vérification", () => {
+    const { container } = row(4 * 3600);
+    const meter = container.querySelector<HTMLElement>(".age-meter > span")!;
+    expect(meter.style.width).toBe("50%");
+    expect(container.querySelector(".age.review")).toBeNull();
+    expect(container.querySelector(".track")).toBeNull();
+    document.body.innerHTML = "";
+    const old = row(30 * 3600).container;
+    expect(old.querySelector(".age.review")).toBeTruthy();
+    expect(old.textContent).toContain("past 8 h");
+  });
+  it("place le service sur la grille, plus ancien que la fenêtre", () => {
+    const { container } = render(
+      <ServiceRow
+        service={fixture({ ports: [3000], elapsedSeconds: 30 * 3600 })}
+        reviewHours={8}
+        onDetails={vi.fn()}
+        onStop={vi.fn()}
+        onOpen={vi.fn()}
+        busy={false}
+        disabled={false}
+        simple={false}
+        hours={10}
+        ticks={[0.5]}
+        scannedAt={Date.now()}
+      />,
+    );
+    const block = container.querySelector<HTMLElement>(".block")!;
+    expect(block.className).toContain("review");
+    expect(block.style.left).toBe("0%");
+    expect(container.querySelector(".block-arrow")).toBeTruthy();
+    expect(
+      parseFloat(
+        container.querySelector<HTMLElement>(".threshold-line")!.style.left,
+      ),
+    ).toBeCloseTo(20);
+  });
+  it("garde les chiffres du Mac sur une ligne, sans historique", () => {
+    render(<ProcessesPanel {...processes()} services={[]} simple />);
+    const strip = screen
+      .getByRole("region", { name: "Load of this Mac" })
+      .textContent?.replace(/\u00a0/g, " ");
+    expect(strip).toContain("30% prog · 10% kernel");
+    expect(strip).toContain("of 16 GB · normal pressure");
+    expect(strip).toContain("65 °C");
+    expect(document.querySelector(".heat-strip")).toBeNull();
+    expect(document.querySelector(".cpu-chart")).toBeNull();
+  });
+});
+
+describe("Filtres", () => {
+  it("compte les services par vue et navigue", () => {
+    const navigate = vi.fn();
+    const old = fixture({ id: "old", elapsedSeconds: 40 * 3600 });
+    render(
+      <ViewChips
+        view="all"
+        devServices={[fixture(), old, fixture({ id: "db", kind: "docker" })]}
+        oldServices={[old]}
+        navigate={navigate}
+        reviewHours={8}
+      />,
+    );
+    expect(
+      screen
+        .getByRole("button", { name: "All 3" })
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "To review 1" }));
+    expect(navigate).toHaveBeenCalledWith("old");
+    expect(screen.getByRole("button", { name: "Docker 1" })).toBeTruthy();
   });
 });
 
@@ -321,6 +436,10 @@ describe("Langue", () => {
           onOpen={vi.fn()}
           busy={false}
           disabled={false}
+          simple={false}
+          hours={10}
+          ticks={[]}
+          scannedAt={Date.now()}
         />
       </I18nProvider>,
     );
@@ -332,20 +451,18 @@ describe("Langue", () => {
 
 describe("Processus", () => {
   it("regroupe par application, sélectionne et confirme la fermeture", async () => {
-    const record = vi.fn();
+    const runStop = vi.fn(async (run) => run.call());
     render(
       <ProcessesPanel
-        paused={false}
+        {...processes(runStop)}
         services={[fixture({ pid: 20, project: "shop" })]}
-        busy={null}
-        setBusy={vi.fn()}
-        setToast={vi.fn()}
-        record={record}
+        simple={false}
       />,
     );
     const load = screen.getByRole("region", { name: "Load of this Mac" });
-    expect(load.textContent).toContain("40 %");
-    expect(load.textContent).toContain("30 % programs · 10 % kernel");
+    expect(load.textContent).toContain("40%");
+    expect(load.textContent).toContain("Programs30%");
+    expect(load.textContent).toContain("Kernel10%");
     // The unattributed CPU sits among the processes, sorted by CPU.
     const lines = screen
       .getAllByRole("row")
@@ -376,21 +493,18 @@ describe("Processus", () => {
         false,
       ),
     );
-    await vi.waitFor(() => expect(record).toHaveBeenCalled());
+    expect(runStop.mock.calls[0][0]).toMatchObject({
+      marks: ["app:/Applications/Chrome.app", "pid:20"],
+      keys: ["activity:app:/Applications/Chrome.app", "activity:pid:20"],
+      entry: { name: "Chrome, node", ports: [] },
+    });
   });
 
   describe("capteurs", () => {
     const panel = (language: "en" | "fr" = "en") =>
       render(
         <I18nProvider language={language}>
-          <ProcessesPanel
-            paused={false}
-            services={[]}
-            busy={null}
-            setBusy={vi.fn()}
-            setToast={vi.fn()}
-            record={vi.fn()}
-          />
+          <ProcessesPanel {...processes()} services={[]} simple={false} />
         </I18nProvider>,
       );
     const band = (name: string) =>
@@ -405,8 +519,8 @@ describe("Processus", () => {
       expect(text).toContain("65 °C");
       expect(text).toContain("CPU average · max 85 °C · normal");
       expect(text).toContain("2,484");
-      expect(text).toContain("rpm · 37 % of max");
-      expect(text).toContain("7 %used · 53 °C");
+      expect(text).toContain("rpm · 37% of max");
+      expect(text).toContain("7%used · 53 °C");
       expect(text).toContain("16.7 Wwhole Mac · on AC power");
     });
 
@@ -419,7 +533,7 @@ describe("Processus", () => {
       expect(text).toContain("16,7 WMac entier · sur batterie");
       expect(
         screen.getByTitle(/macOS réduit les performances/).className,
-      ).toContain("pressure");
+      ).toContain("warn");
     });
 
     it("n’invente rien sur un Mac qui n’expose pas ses capteurs", () => {
@@ -438,5 +552,108 @@ describe("Processus", () => {
       expect(text.match(/not exposed by this Mac/g)).toHaveLength(4);
       expect(text).not.toContain("no fan");
     });
+  });
+});
+
+describe("Android", () => {
+  it("lists phones, emulators and what to do on the phone", async () => {
+    const { AndroidPanel } = await import("./AndroidPanel");
+    const { androidSnapshot } = await import("../test/android");
+    const launch = vi
+      .spyOn(api, "launchEmulator")
+      .mockResolvedValue("Starting Pixel 8 API 35…");
+    const setToast = vi.fn();
+    render(
+      <AndroidPanel
+        snapshot={androidSnapshot()}
+        refresh={vi.fn().mockResolvedValue(undefined)}
+        setToast={setToast}
+        copy={vi.fn().mockResolvedValue(true)}
+      />,
+    );
+    expect(screen.getByText("2 devices need you")).toBeTruthy();
+    const phones = screen.getByRole("list", { name: "Phones & tablets" });
+    expect(phones.textContent).toContain("To authorize");
+    expect(phones.textContent).toContain("Allow USB debugging?");
+    expect(phones.textContent).toContain("Not seen by ADB");
+    expect(phones.textContent).toContain("Battery 87% · charging");
+    const emulators = screen.getByRole("list", { name: "Emulators" });
+    expect(emulators.textContent).toContain("5554");
+    expect(emulators.textContent).toContain("Medium Phone");
+    fireEvent.click(screen.getByRole("button", { name: /Launch/ }));
+    await vi.waitFor(() =>
+      expect(setToast).toHaveBeenCalledWith("Starting Pixel 8 API 35…"),
+    );
+    expect(launch).toHaveBeenCalledWith("Pixel_8_API_35");
+  });
+
+  it("explains how to install ADB when it is missing", async () => {
+    const { AndroidPanel } = await import("./AndroidPanel");
+    const { androidSnapshot } = await import("../test/android");
+    render(
+      <I18nProvider language="fr">
+        <AndroidPanel
+          snapshot={androidSnapshot({ adbPath: null, devices: [], avds: [] })}
+          refresh={vi.fn()}
+          setToast={vi.fn()}
+          copy={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+    expect(screen.getByText("ADB introuvable")).toBeTruthy();
+    expect(screen.getByText(/Aucun téléphone branché/)).toBeTruthy();
+    expect(screen.getByText(/Aucun émulateur installé/)).toBeTruthy();
+  });
+});
+
+describe("Barre des menus", () => {
+  it("keeps the chosen figures in display order", async () => {
+    const { SettingsPanel } = await import("./SettingsPanel");
+    const { defaultSettings } = await import("../hooks/useSettings");
+    const setTrayMetrics = vi.fn();
+    render(
+      <SettingsPanel
+        settings={{ ...defaultSettings(), trayMetrics: ["cpu", "memory"] }}
+        save={vi.fn()}
+        setTrayMetrics={setTrayMetrics}
+      />,
+    );
+    const group = screen.getByRole("group", { name: "Menu bar" });
+    expect(group.textContent).toContain("Battery");
+    fireEvent.click(screen.getByRole("checkbox", { name: "Network" }));
+    expect(setTrayMetrics).toHaveBeenLastCalledWith([
+      "cpu",
+      "memory",
+      "network",
+    ]);
+    fireEvent.click(screen.getByRole("checkbox", { name: "CPU" }));
+    expect(setTrayMetrics).toHaveBeenLastCalledWith(["memory"]);
+  });
+  it("keeps unsaved fields when a figure is saved", async () => {
+    const { SettingsPanel } = await import("./SettingsPanel");
+    const { defaultSettings } = await import("../hooks/useSettings");
+    const settings = defaultSettings();
+    const props = { save: vi.fn(), setTrayMetrics: vi.fn() };
+    const { rerender } = render(
+      <SettingsPanel settings={settings} {...props} />,
+    );
+    const binaries = screen.getByLabelText(
+      "Other development servers",
+    ) as HTMLInputElement;
+    fireEvent.change(binaries, { target: { value: "surreal" } });
+    rerender(
+      <SettingsPanel
+        settings={{ ...settings, trayMetrics: ["cpu"] }}
+        {...props}
+      />,
+    );
+    expect(binaries.value).toBe("surreal");
+    rerender(
+      <SettingsPanel
+        settings={{ ...settings, devBinaries: ["deno"] }}
+        {...props}
+      />,
+    );
+    expect(binaries.value).toBe("deno");
   });
 });

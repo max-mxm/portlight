@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   cpu,
+  AGE_GROUP,
   duration,
+  groupServices,
   isOld,
   isWebPort,
   memory,
@@ -10,6 +12,7 @@ import {
   portQuery,
   serviceDescription,
   stopCommand,
+  stopPlan,
   visibleServices,
 } from "./services";
 import { fixture } from "./test/fixture";
@@ -23,6 +26,20 @@ describe("Recherche et périmètre des actions", () => {
     expect(visibleServices(list, "all", "3000", "")).toHaveLength(1);
     expect(visibleServices(list, "all", "8021", "")).toHaveLength(0);
     expect(visibleServices(list, "system", "8021", "")).toHaveLength(1);
+  });
+  it("garde la même clé de groupe par durée dans toutes les langues", () => {
+    const list = [
+      fixture({ id: "a", project: "shop", elapsedSeconds: 60 }),
+      fixture({ id: "b", project: "blog", elapsedSeconds: 600 }),
+    ];
+    const byProject = groupServices(list, "project", en.page.byAge);
+    expect(byProject.map((g) => g.id)).toEqual(["blog", "shop"]);
+    for (const t of [en, fr]) {
+      const [group] = groupServices(list, "age", t.page.byAge);
+      expect(group.id).toBe(AGE_GROUP);
+      expect(group.name).toBe(t.page.byAge);
+      expect(group.items.map((s) => s.id)).toEqual(["b", "a"]);
+    }
   });
   it("ne qualifie pas un conteneur ancien de serveur oublié", () => {
     expect(isOld(fixture())).toBe(true);
@@ -129,5 +146,78 @@ describe("Commandes d’arrêt affichées", () => {
     expect(stopCommand(service, "compose", false)).toBe(
       "docker stop app-db-1 app-mail-1",
     );
+  });
+});
+
+describe("Plan d’un arrêt", () => {
+  const web = fixture({
+    id: "web",
+    project: "shop",
+    ports: [3000],
+    launchGroup: [
+      { pid: 40, name: "pnpm", command: "pnpm dev", ports: [5173] },
+      { pid: 42, name: "node", command: "next-server", ports: [3000] },
+    ],
+  });
+  const db = fixture({
+    id: "db",
+    kind: "docker",
+    name: "shop-db-1",
+    project: "shop",
+    ports: [5432],
+    composeProject: "shop",
+    composeContainers: ["shop-cache-1", "shop-db-1"],
+  });
+  const cache = fixture({
+    id: "cache",
+    kind: "docker",
+    name: "shop-cache-1",
+    project: "shop",
+    ports: [6379],
+    composeProject: "shop",
+  });
+  const services = [web, db, cache];
+  it("libère les ports de toute la portée choisie", () => {
+    const group = stopPlan(
+      { scope: "group", service: web, force: false },
+      services,
+      en,
+    );
+    expect(group).toMatchObject({
+      kind: "group",
+      key: "group:web",
+      mark: "web",
+    });
+    expect(group.freed).toEqual([3000, 5173]);
+    const compose = stopPlan(
+      { scope: "compose", service: db, force: false },
+      services,
+      en,
+    );
+    expect(compose).toMatchObject({
+      kind: "compose",
+      name: "shop",
+      freed: [5432, 6379],
+    });
+    expect(compose.containers).toEqual(["shop-cache-1", "shop-db-1"]);
+    expect(
+      stopPlan({ scope: "service", service: db, force: false }, services, en)
+        .kind,
+    ).toBe("container");
+  });
+  it("marque un groupe de projet par son nom, avec ses projets Compose", () => {
+    const plan = stopPlan(
+      { scope: "project", name: "shop", members: [web, db], force: false },
+      services,
+      en,
+    );
+    expect(plan).toMatchObject({
+      kind: "project",
+      key: "project:shop",
+      mark: "project:shop",
+    });
+    // The cache is not chosen, but its Compose project stops with the db.
+    expect(plan.freed).toEqual([3000, 5432, 6379]);
+    expect(plan.processes.map((p) => p.pid)).toEqual([40, 42]);
   });
 });

@@ -1,15 +1,15 @@
-import { Laptop, Monitor, Moon, Radio, Search, Sun } from "lucide-react";
+import { Laptop, Monitor, Moon, Search, Sun } from "lucide-react";
 import type { Service, ThemePreference, View } from "../types";
 import { native } from "../api";
-import { views } from "../navigation";
+import { isServiceView, views } from "../navigation";
 import { LANGUAGES, useT, type Language } from "../i18n";
 interface Props {
   view: View;
   project: string;
   projects: string[];
-  services: Service[];
   devServices: Service[];
   oldServices: Service[];
+  reviewHours: number;
   theme: ThemePreference;
   navigate: (v: View) => void;
   setPalette: (value: boolean) => void;
@@ -20,19 +20,41 @@ interface Props {
   setTheme: (value: ThemePreference) => void;
   language: Language;
   setLanguage: (value: Language) => void;
+  /** Last Android scan, once the Android view has been opened. */
+  android: { count: number; attention: number } | null;
 }
 const themes = [
   { id: "system", icon: Monitor },
   { id: "light", icon: Sun },
   { id: "dark", icon: Moon },
 ] as const;
+// The app icon, drawn on the same grid as the menu bar icon (src-tauri/tray.svg).
+function BrandMark() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 36 36">
+      <g transform="translate(1.5 1.5)">
+        <rect className="brand-violet" x="1" y="1" width="31" height="31" />
+        <g className="brand-white">
+          <path d="M4 5L12 10V13L4 18Z" />
+          <path d="M29 5L21 10V13L29 18Z" />
+          <rect x="13" y="10" width="7" height="3" />
+          <path d="M14 14H19L19.5 23H13.5Z" />
+        </g>
+        <g className="brand-mint">
+          <rect x="14" y="7" width="5" height="2" />
+          <rect x="11" y="24" width="11" height="5" />
+        </g>
+      </g>
+    </svg>
+  );
+}
 export function Sidebar({
   view,
   project,
   projects,
-  services,
   devServices,
   oldServices,
+  reviewHours,
   theme,
   navigate,
   setPalette,
@@ -43,6 +65,7 @@ export function Sidebar({
   setTheme,
   language,
   setLanguage,
+  android,
 }: Props) {
   const t = useT();
   return (
@@ -50,7 +73,7 @@ export function Sidebar({
       {native && <div className="titlebar-space" data-tauri-drag-region />}
       <div className="brand">
         <div className="brand-mark">
-          <Radio aria-hidden="true" size={22} />
+          <BrandMark />
         </div>
         <div>
           Portlight<span>{t.sidebar.tagline}</span>
@@ -69,26 +92,34 @@ export function Sidebar({
       </button>
       <div className="nav-label">{t.sidebar.workspace}</div>
       <nav aria-label={t.sidebar.navigation}>
-        {views.map(({ id, icon: Icon }) => (
-          <button
-            key={id}
-            className={`nav-item ${view === id ? "active" : ""}`}
-            aria-current={view === id ? "page" : undefined}
-            onClick={() => navigate(id)}
-          >
-            <Icon aria-hidden="true" size={18} />
-            <span>{t.views[id]}</span>
-            {id === "old" && oldServices.length > 0 ? (
-              <span className="nav-count warning">{oldServices.length}</span>
-            ) : id === "all" || id === "process" || id === "docker" ? (
-              <span className="nav-count">
-                {id === "all"
-                  ? devServices.length
-                  : services.filter((s) => s.kind === id).length}
-              </span>
-            ) : null}
-          </button>
-        ))}
+        {views.map(({ id, icon: Icon }) => {
+          const active = id === "all" ? isServiceView(view) : view === id;
+          return (
+            <button
+              key={id}
+              className={`nav-item ${active ? "active" : ""}`}
+              aria-current={active ? "page" : undefined}
+              onClick={() => navigate(id)}
+            >
+              <Icon aria-hidden="true" size={18} />
+              <span>{id === "all" ? t.sidebar.services : t.views[id]}</span>
+              {id === "all" && oldServices.length > 0 ? (
+                <span
+                  className="nav-count warning"
+                  title={t.overview.reviewHelp(reviewHours)}
+                >
+                  {oldServices.length}
+                </span>
+              ) : id === "android" && android ? (
+                <span
+                  className={`nav-count ${android.attention ? "warning" : ""}`}
+                >
+                  {android.count}
+                </span>
+              ) : null}
+            </button>
+          );
+        })}
       </nav>
       <div className="nav-label project-label">
         {t.sidebar.projects} <span>{projects.length}</span>

@@ -10,16 +10,14 @@ export function ActivityPanel({
 }) {
   const t = useT();
   return (
-    <section className="history-panel">
-      <div className="panel-toolbar">
-        <h2>{t.history.title}</h2>
-        <span className="count-badge">{activity.length}</span>
-        {activity.length > 0 && (
+    <section className="history-panel" aria-label={t.history.title}>
+      {activity.length > 0 && (
+        <div className="panel-toolbar">
           <button className="text-button" onClick={onClear}>
             {t.history.clear}
           </button>
-        )}
-      </div>
+        </div>
+      )}
       {activity.length ? (
         activity.map((a) => (
           <div className="history-row" key={a.id}>

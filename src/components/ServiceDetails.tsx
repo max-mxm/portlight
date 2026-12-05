@@ -17,7 +17,7 @@ export function ServiceDetails({
   details: Service;
   setDetails: (s: Service | null) => void;
   resistant: Set<string>;
-  busy: string | null;
+  busy: string[] | null;
   setConfirm: (v: StopRequest) => void;
   copy: (text: string) => Promise<boolean>;
   editor: string | null;
@@ -28,9 +28,10 @@ export function ServiceDetails({
   const [copyState, setCopyState] = useState<"idle" | "copied" | "error">(
     "idle",
   );
-  const forced = (scope: StopScope) =>
+  type Scope = Exclude<StopScope, "project">;
+  const forced = (scope: Scope) =>
     resistant.has(resistantKey(scope, details.id));
-  const request = (scope: StopScope) =>
+  const request = (scope: Scope) =>
     setConfirm({ service: details, force: forced(scope), scope });
   const hasFolder = details.cwd !== "" && details.cwd !== "/";
   const compose =
@@ -187,11 +188,9 @@ export function ServiceDetails({
             )}
           </div>
         )}
-        <div className="modal-actions">
-          <button className="secondary-button" onClick={() => setDetails(null)}>
-            {t.common.close}
-          </button>
-          {details.stoppable && (
+        {/* The dialog closes with its X or Escape: only the stop here. */}
+        {details.stoppable && (
+          <div className="modal-actions">
             <button
               className="danger-button"
               disabled={busy !== null}
@@ -199,8 +198,8 @@ export function ServiceDetails({
             >
               {forced("service") ? d.force : d.stop}
             </button>
-          )}
-        </div>
+          </div>
+        )}
       </div>
     </Modal>
   );

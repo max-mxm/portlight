@@ -1,89 +1,86 @@
 import { Box, FolderX, Layers3, Terminal } from "lucide-react";
 import type { StopRequest } from "../types";
-import {
-  groupContainers,
-  groupProcesses,
-  groupStopCommand,
-  stopCommand,
-} from "../services";
+import type { StopKind, StopPlan } from "../services";
 import { useT, type Messages } from "../i18n";
 import { Modal } from "./Modal";
+import { ConfirmActions } from "./ConfirmActions";
 
-function title({ force, scope, group }: StopRequest, c: Messages["confirm"]) {
-  if (group)
-    return force ? c.forceProjectTitle(group.name) : c.projectTitle(group.name);
-  if (scope === "compose") return c.composeTitle;
-  if (scope === "group") return force ? c.forceGroupTitle : c.groupTitle;
-  return force ? c.forceTitle : c.title;
-}
+const icons: Record<StopKind, typeof Box> = {
+  project: FolderX,
+  group: Terminal,
+  compose: Layers3,
+  container: Box,
+  process: Terminal,
+};
 
-function explanation(
-  { service, force, scope }: StopRequest,
+/** Title, explanation and button of each kind of stop. */
+function texts(
+  request: StopRequest,
+  { kind, name }: StopPlan,
   c: Messages["confirm"],
 ) {
-  if (force)
-    return scope === "group" || scope === "project"
-      ? c.forceGroupText
-      : c.forceText;
-  if (scope === "project") return c.projectText;
-  if (scope === "group") return c.groupText;
-  if (scope === "compose") return c.composeText;
-  return service.kind === "docker" ? c.containerText : c.processText;
+  const { force } = request;
+  const count =
+    request.scope === "project"
+      ? 0
+      : kind === "group"
+        ? request.service.launchGroup.length
+        : request.service.composeContainers.length;
+  const words: Record<StopKind, [string, string, string]> = {
+    project: [
+      force ? c.forceProjectTitle(name) : c.projectTitle(name),
+      force ? c.forceGroupText : c.projectText,
+      c.stopGroup,
+    ],
+    group: [
+      force ? c.forceGroupTitle : c.groupTitle,
+      force ? c.forceGroupText : c.groupText,
+      c.stopProcesses(count),
+    ],
+    compose: [c.composeTitle, c.composeText, c.stopContainers(count)],
+    container: [c.title, c.containerText, c.stop],
+    process: [
+      force ? c.forceTitle : c.title,
+      force ? c.forceText : c.processText,
+      c.stop,
+    ],
+  };
+  const [title, explanation, button] = words[kind];
+  return { title, explanation, button: force ? c.force : button };
 }
 
 export function StopConfirmation({
   confirm,
+  plan,
   setConfirm,
   stop,
 }: {
   confirm: StopRequest;
+  plan: StopPlan;
   setConfirm: (v: null) => void;
   stop: (request: StopRequest) => Promise<void>;
 }) {
-  const t = useT();
-  const c = t.confirm;
-  const { service, force, scope, group } = confirm;
-  const Icon = group
-    ? FolderX
-    : scope === "compose"
-      ? Layers3
-      : service.kind === "docker"
-        ? Box
-        : Terminal;
-  const members = group?.members ?? [];
-  const processes = groupProcesses(members);
-  const containers = groupContainers(members);
-  const ports = [
-    ...new Set((group ? members : [service]).flatMap((s) => s.ports)),
-  ]
-    .sort((a, b) => a - b)
-    .map((p) => `:${p}`)
-    .join(", ");
+  const c = useT().confirm;
+  const { title, explanation, button } = texts(confirm, plan, c);
+  const Icon = icons[plan.kind];
   return (
-    <Modal title={title(confirm, c)} onClose={() => setConfirm(null)}>
+    <Modal title={title} onClose={() => setConfirm(null)}>
       <div className="confirm-content">
         <div className="confirm-service">
           <span className="service-icon">
             <Icon aria-hidden="true" size={22} />
           </span>
           <div>
-            <strong>
-              {group
-                ? group.name
-                : scope === "compose"
-                  ? service.composeProject
-                  : service.name}
-            </strong>
+            <strong>{plan.name}</strong>
             <span>
-              {group ? c.projectSummary(members.length) : service.project} ·{" "}
-              {ports}
+              {plan.context} · {plan.ports.map((p) => `:${p}`).join(", ")}
             </span>
           </div>
         </div>
-        <p>{explanation(confirm, c)}</p>
-        {scope === "group" && (
+        <p>{explanation}</p>
+        {plan.processes.length > 0 && (
           <ul className="member-list" aria-label={c.processes}>
-            {service.launchGroup.map((p) => (
+            {plan.processes.map((p) => (
               <li key={p.pid}>
                 <span className="mono">{p.pid}</span>
                 <strong>{p.name}</strong>
@@ -96,24 +93,9 @@ export function StopConfirmation({
             ))}
           </ul>
         )}
-        {processes.length > 0 && (
-          <ul className="member-list" aria-label={c.processes}>
-            {processes.map((p) => (
-              <li key={p.pid}>
-                <span className="mono">{p.pid}</span>
-                <strong>{p.name}</strong>
-                {p.ports.length > 0 && (
-                  <span className="mono">
-                    {p.ports.map((port) => `:${port}`).join(" ")}
-                  </span>
-                )}
-              </li>
-            ))}
-          </ul>
-        )}
-        {containers.length > 0 && (
+        {plan.containers.length > 0 && (
           <ul className="member-list" aria-label={c.containers}>
-            {containers.map((name) => (
+            {plan.containers.map((name) => (
               <li key={name}>
                 <Box aria-hidden="true" size={13} />
                 <strong>{name}</strong>
@@ -121,38 +103,14 @@ export function StopConfirmation({
             ))}
           </ul>
         )}
-        {scope === "compose" && (
-          <ul className="member-list" aria-label={c.containers}>
-            {service.composeContainers.map((name) => (
-              <li key={name}>
-                <strong>{name}</strong>
-              </li>
-            ))}
-          </ul>
-        )}
         <div className="confirm-command">
-          <code>
-            {group
-              ? groupStopCommand(members, force)
-              : stopCommand(service, scope, force)}
-          </code>
+          <code>{plan.command}</code>
         </div>
-        <div className="modal-actions">
-          <button className="secondary-button" onClick={() => setConfirm(null)}>
-            {t.common.cancel}
-          </button>
-          <button className="danger-button" onClick={() => void stop(confirm)}>
-            {force
-              ? c.force
-              : scope === "project"
-                ? c.stopGroup
-                : scope === "service"
-                  ? c.stop
-                  : scope === "group"
-                    ? c.stopProcesses(service.launchGroup.length)
-                    : c.stopContainers(service.composeContainers.length)}
-          </button>
-        </div>
+        <ConfirmActions
+          label={button}
+          onCancel={() => setConfirm(null)}
+          onConfirm={() => void stop(confirm)}
+        />
       </div>
     </Modal>
   );

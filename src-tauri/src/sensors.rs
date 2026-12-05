@@ -12,7 +12,10 @@ use core_foundation_sys::{
     dictionary::{
         CFDictionaryGetTypeID, CFDictionaryGetValue, CFDictionaryRef, CFMutableDictionaryRef,
     },
-    number::{kCFNumberSInt64Type, CFNumberGetTypeID, CFNumberGetValue, CFNumberRef},
+    number::{
+        kCFNumberSInt64Type, CFBooleanGetTypeID, CFBooleanGetValue, CFBooleanRef,
+        CFNumberGetTypeID, CFNumberGetValue, CFNumberRef,
+    },
     string::{kCFStringEncodingUTF8, CFStringCreateWithCString, CFStringRef},
 };
 use serde::Serialize;
@@ -166,6 +169,67 @@ unsafe fn number_in(dictionary: CFTypeRef, key: &CfString) -> Option<f32> {
         (&mut number as *mut i64).cast(),
     )
     .then_some(number as f32)
+}
+
+/// Charge of the internal battery, as the menu bar battery shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Battery {
+    pub percent: f32,
+    pub charging: bool,
+    /// Power adapter connected (charging or not).
+    pub plugged: bool,
+}
+
+/// None on a Mac without battery.
+pub fn battery() -> Option<Battery> {
+    let service =
+        unsafe { IOServiceGetMatchingService(0, IOServiceMatching(c"AppleSmartBattery".as_ptr())) };
+    if service == 0 {
+        return None;
+    }
+    let property = |name: &CStr| {
+        let key = CfString::new(name);
+        unsafe { IORegistryEntryCreateCFProperty(service, key.0, kCFAllocatorDefault, 0) }
+    };
+    let number = |name: &CStr| -> Option<f32> {
+        let value = property(name);
+        if value.is_null() {
+            return None;
+        }
+        let mut number: i64 = 0;
+        let ok = unsafe {
+            CFGetTypeID(value) == CFNumberGetTypeID()
+                && CFNumberGetValue(
+                    value as CFNumberRef,
+                    kCFNumberSInt64Type,
+                    (&mut number as *mut i64).cast(),
+                )
+        };
+        unsafe { CFRelease(value) };
+        ok.then_some(number as f32)
+    };
+    let flag = |name: &CStr| -> bool {
+        let value = property(name);
+        if value.is_null() {
+            return false;
+        }
+        let yes = unsafe {
+            CFGetTypeID(value) == CFBooleanGetTypeID() && CFBooleanGetValue(value as CFBooleanRef)
+        };
+        unsafe { CFRelease(value) };
+        yes
+    };
+    let current = number(c"CurrentCapacity");
+    let max = number(c"MaxCapacity").filter(|m| *m > 0.0);
+    let battery = current.map(|current| Battery {
+        // Apple silicon reports a percentage (max 100); older Macs, mAh.
+        percent: (current * 100.0 / max.unwrap_or(100.0)).clamp(0.0, 100.0),
+        charging: flag(c"IsCharging"),
+        plugged: flag(c"ExternalConnected"),
+    });
+    unsafe { IOObjectRelease(service) };
+    battery
 }
 
 /// Desktop Macs report "AC Power" too.

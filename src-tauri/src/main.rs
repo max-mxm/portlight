@@ -5,6 +5,10 @@ fn main() {
             eprintln!("{error}");
             std::process::exit(1);
         }
+    } else if std::env::args().any(|arg| arg == "--vitals") {
+        portlight_lib::print_vitals();
+    } else if std::env::args().any(|arg| arg == "--android-json") {
+        portlight_lib::print_android();
     } else {
         portlight_lib::run();
     }

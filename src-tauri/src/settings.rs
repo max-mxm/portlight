@@ -16,6 +16,10 @@ pub struct Settings {
     pub editor: Option<String>,
     /// Interface language: "en" (default) or "fr".
     pub language: String,
+    /// Compact lists instead of the programme guide and the CPU history.
+    pub simple_view: bool,
+    /// Figures shown next to the menu bar icon (see `vitals::METRICS`).
+    pub tray_metrics: Vec<String>,
 }
 
 impl Default for Settings {
@@ -26,6 +30,11 @@ impl Default for Settings {
             dev_binaries: vec![],
             editor: None,
             language: "en".into(),
+            simple_view: false,
+            tray_metrics: crate::vitals::DEFAULT_METRICS
+                .iter()
+                .map(|m| m.to_string())
+                .collect(),
         }
     }
 }
@@ -44,6 +53,7 @@ pub fn load() -> Settings {
         .and_then(|s| validate(s).ok())
         .unwrap_or_default();
     i18n::set(&settings.language);
+    crate::vitals::set_title_metrics(&settings.tray_metrics);
     settings
 }
 
@@ -86,8 +96,8 @@ pub fn validate(settings: Settings) -> Result<Settings, String> {
                 "Nom de programme invalide : « {name} »."
             ));
         }
-        // The Docker engine and the macOS supervisor are never stoppable.
-        if name.starts_with("com.docker") || name.starts_with("docker") || name == "launchd" {
+        // The container engines and the macOS supervisor are never stoppable.
+        if crate::policy::container_engine(&name) || name == "launchd" {
             return Err(tr!(
                 "“{name}” stays protected.",
                 "« {name} » reste protégé."
@@ -115,12 +125,21 @@ pub fn validate(settings: Settings) -> Result<Settings, String> {
     if !i18n::LANGUAGES.contains(&settings.language.as_str()) {
         return Err(l("Unknown language.", "Langue inconnue.").into());
     }
+    // Stored in display order, without duplicates. A figure that no longer
+    // exists is dropped rather than refused, so older settings still load.
+    let tray_metrics = crate::vitals::METRICS
+        .iter()
+        .filter(|m| settings.tray_metrics.iter().any(|x| x == *m))
+        .map(|m| m.to_string())
+        .collect();
     Ok(Settings {
         review_hours: settings.review_hours,
         project_roots: roots,
         dev_binaries: binaries,
         editor: settings.editor,
         language: settings.language,
+        simple_view: settings.simple_view,
+        tray_metrics,
     })
 }
 
@@ -135,6 +154,7 @@ pub fn save(settings: Settings) -> Result<Settings, String> {
     fs::write(&temporary, text).map_err(|e| e.to_string())?;
     fs::rename(&temporary, &path).map_err(|e| e.to_string())?;
     i18n::set(&settings.language);
+    crate::vitals::set_title_metrics(&settings.tray_metrics);
     Ok(settings)
 }
 
@@ -149,11 +169,27 @@ mod tests {
             dev_binaries: vec!["Rails ".into(), "mysqld".into()],
             editor: None,
             language: "fr".into(),
+            simple_view: true,
+            tray_metrics: vec!["fan".into(), "cpu".into(), "fan".into()],
         })
         .unwrap();
+        assert!(settings.simple_view, "the view choice is kept");
+        assert_eq!(settings.tray_metrics, vec!["cpu", "fan"]);
+        let older = validate(Settings {
+            tray_metrics: vec!["ports".into(), "memory".into()],
+            ..Settings::default()
+        })
+        .unwrap();
+        assert_eq!(older.tray_metrics, vec!["memory"]);
         assert_eq!(settings.project_roots, vec!["~/code"]);
         assert_eq!(settings.dev_binaries, vec!["rails", "mysqld"]);
-        for bad in ["com.docker.backend", "launchd", "node;rm"] {
+        for bad in [
+            "com.docker.backend",
+            "OrbStack",
+            "limactl",
+            "launchd",
+            "node;rm",
+        ] {
             assert!(validate(Settings {
                 dev_binaries: vec![bad.into()],
                 ..Settings::default()
@@ -181,6 +217,8 @@ mod tests {
         let settings: Settings = serde_json::from_str(r#"{"reviewHours":12}"#).unwrap();
         assert_eq!(settings.review_hours, 12);
         assert_eq!(settings.language, "en", "English by default");
+        assert!(!settings.simple_view, "programme guide by default");
         assert!(settings.project_roots.is_empty());
+        assert_eq!(settings.tray_metrics, vec!["cpu", "memory", "temperature"]);
     }
 }

@@ -13,16 +13,16 @@ import {
   Square,
   X,
 } from "lucide-react";
-import type { RefObject } from "react";
+import type { ReactNode, RefObject } from "react";
 import type { Service, Snapshot, StopRequest, View } from "../types";
 import { ServiceRow } from "./ServiceRow";
 import { useT } from "../i18n";
 import { useCollapsed } from "../hooks/useCollapsed";
-import { resistantKey } from "../services";
+import { resistantKey, type ServiceGroup } from "../services";
+import { clockLabel, guideHours, guideTicks, thresholdAt } from "../guide";
 interface Props {
   project: string;
   view: View;
-  visible: Service[];
   query: string;
   setQuery: (v: string) => void;
   searchRef: RefObject<HTMLInputElement | null>;
@@ -30,18 +30,21 @@ interface Props {
   setSort: (v: "project" | "age") => void;
   loading: boolean;
   snapshot: Snapshot | null;
-  groups: [string, Service[]][];
-  busy: string | null;
+  groups: ServiceGroup[];
+  /** What is being stopped; null when no stop runs. */
+  busy: string[] | null;
   resistant: Set<string>;
   setDetails: (s: Service) => void;
   setConfirm: (value: StopRequest) => void;
   open: (s: Service, port: number) => Promise<void>;
   reviewHours: number;
+  simple: boolean;
+  /** View chips shown in place of the panel title. */
+  filters?: ReactNode;
 }
 export function ServicesPanel({
   project,
   view,
-  visible,
   query,
   setQuery,
   searchRef,
@@ -56,33 +59,45 @@ export function ServicesPanel({
   setConfirm,
   open,
   reviewHours,
+  simple,
+  filters,
 }: Props) {
   const t = useT();
   const l = t.services;
   const { collapsed, toggle, setAll } = useCollapsed();
-  const names = groups.map(([name]) => name);
+  const names = groups.map((g) => g.id);
   const allCollapsed = names.length > 0 && names.every((n) => collapsed.has(n));
+  const g = t.guide;
+  const scannedAt = snapshot?.scannedAt ?? 0;
+  const hours = guideHours(reviewHours);
+  const ticks = scannedAt ? guideTicks(scannedAt, hours) : [];
+  const time = (at: number) => clockLabel(at, scannedAt, t.locale);
+  // The last labels would run under the now chip.
+  const labelled = ticks.filter(({ x }) => x < 0.86).length;
   function stopGroup(name: string, items: Service[]) {
     const force = resistant.has(resistantKey("project", name));
     // A force stop only concerns the processes: containers are never forced.
     const members = items.filter(
       (s) => s.stoppable && (!force || s.kind !== "docker"),
     );
-    if (members.length)
-      setConfirm({
-        service: members[0],
-        force,
-        scope: "project",
-        group: { name, members },
-      });
+    if (members.length) setConfirm({ scope: "project", name, members, force });
   }
   return (
     <section className="services-panel" aria-label={l.label}>
       <div className="panel-toolbar">
-        <div className="panel-title">
-          <h2>{project || (view === "all" ? l.running : t.views[view])}</h2>
-          <span className="count-badge">{visible.length}</span>
-        </div>
+        {filters ? (
+          <div className="panel-title">
+            <h2 className="sr-only">
+              {project || (view === "all" ? l.running : t.views[view])}
+            </h2>
+            {filters}
+          </div>
+        ) : (
+          // The page title already names the view and counts it.
+          <h2 className="sr-only">
+            {project || (view === "all" ? l.running : t.views[view])}
+          </h2>
+        )}
         <div className="toolbar-controls">
           {names.length > 1 && (
             <button
@@ -130,11 +145,52 @@ export function ServicesPanel({
         </div>
       </div>
       <div role="table" aria-label={l.table}>
-        <div className="table-heading" role="row">
-          <span role="columnheader">{l.columns.service}</span>
-          <span role="columnheader">{l.columns.ports}</span>
-          <span role="columnheader">{l.columns.uptime}</span>
-          <span role="columnheader">{l.columns.access}</span>
+        <div
+          className={`table-heading ${simple ? "simple" : "guide"}`}
+          role="row"
+        >
+          <span role="columnheader">{g.port}</span>
+          <span role="columnheader">{g.service}</span>
+          {simple ? (
+            <span role="columnheader">{g.up}</span>
+          ) : (
+            <div role="columnheader" className="axis">
+              <span className="sr-only">{g.timeline(hours)}</span>
+              {ticks.map(({ at, x }, i) => (
+                <span
+                  key={at}
+                  className={`tick ${i === 0 ? "first" : ""}`}
+                  aria-hidden="true"
+                  style={{ left: `${x * 100}%` }}
+                >
+                  {i < labelled && <span>{time(at)}</span>}
+                </span>
+              ))}
+              <span
+                className="threshold-line"
+                aria-hidden="true"
+                style={{ left: `${thresholdAt(reviewHours, hours) * 100}%` }}
+              >
+                <span title={g.threshold(reviewHours)}>
+                  <span className="review-key" />
+                  <span className="threshold-text">
+                    {g.threshold(reviewHours)}
+                  </span>
+                  <span className="threshold-short">
+                    {g.thresholdShort(reviewHours)}
+                  </span>
+                </span>
+              </span>
+              {scannedAt > 0 && (
+                <span className="now-line" aria-hidden="true">
+                  <span>
+                    <span className="now-full">{g.now(time(scannedAt))}</span>
+                    <span className="now-short">{time(scannedAt)}</span>
+                  </span>
+                </span>
+              )}
+            </div>
+          )}
           <span role="columnheader">{l.columns.actions}</span>
         </div>
         {loading && !snapshot ? (
@@ -144,18 +200,18 @@ export function ServicesPanel({
             <p>{l.loadingText}</p>
           </div>
         ) : groups.length ? (
-          groups.map(([p, items]) => {
+          groups.map(({ id, name, items }) => {
             // A search always shows its matches.
-            const expanded = !collapsed.has(p) || query.trim() !== "";
-            const key = resistantKey("project", p);
+            const expanded = !collapsed.has(id) || query.trim() !== "";
+            const key = resistantKey("project", name);
             const stoppable = items.filter((s) => s.stoppable).length;
             return (
-              <div key={p} role="rowgroup">
+              <div key={id} role="rowgroup">
                 <div className="group-heading">
                   <button
                     className="group-toggle"
                     aria-expanded={expanded}
-                    onClick={() => toggle(p)}
+                    onClick={() => toggle(id)}
                   >
                     <ChevronRight
                       aria-hidden="true"
@@ -163,18 +219,18 @@ export function ServicesPanel({
                       className="group-chevron"
                     />
                     <Folder aria-hidden="true" size={15} />
-                    <strong>{p}</strong>
+                    <strong>{name}</strong>
                     <span>{l.count(items.length)}</span>
                   </button>
                   {sort === "project" && stoppable > 0 && (
                     <button
                       className="stop-button group-stop"
                       disabled={busy !== null}
-                      title={l.stopGroupTitle(p)}
-                      onClick={() => stopGroup(p, items)}
+                      title={l.stopGroupTitle(name)}
+                      onClick={() => stopGroup(name, items)}
                     >
                       <Square aria-hidden="true" size={12} />
-                      {busy === key
+                      {busy?.includes(key)
                         ? t.row.stopping
                         : resistant.has(key)
                           ? l.forceGroup
@@ -187,10 +243,14 @@ export function ServicesPanel({
                     <ServiceRow
                       key={s.id}
                       service={s}
-                      busy={busy === s.id}
+                      busy={busy?.includes(s.id) ?? false}
                       disabled={busy !== null}
                       onDetails={() => setDetails(s)}
                       reviewHours={reviewHours}
+                      simple={simple}
+                      hours={hours}
+                      ticks={ticks.map((tick) => tick.x)}
+                      scannedAt={scannedAt}
                       onStop={() =>
                         setConfirm({
                           service: s,
@@ -241,21 +301,77 @@ export function ServicesPanel({
           </div>
         )}
       </div>
+      {groups.length > 0 && (
+        <div className="guide-legend">
+          {simple ? (
+            <>
+              <span>
+                <i className="key server" />
+                {g.legendServer}
+              </span>
+              <span>
+                <i className="key container" />
+                {g.legendContainer}
+              </span>
+              <span>{g.ageLegend(reviewHours)}</span>
+              <span>
+                <i className="key review" />
+                {g.legendReview(reviewHours)}
+              </span>
+            </>
+          ) : (
+            <>
+              <span>
+                <i className="key key-block server" />
+                {g.legendServer}
+              </span>
+              <span>
+                <i className="key key-block container" />
+                {g.legendContainer}
+              </span>
+              <span>
+                <i className="key review" />
+                {g.legendReview(reviewHours)}
+              </span>
+              <span>
+                <i className="key now" />
+                {g.legendNow}
+              </span>
+              <span className="mono legend-window">{g.window(hours)}</span>
+            </>
+          )}
+          {!simple && (
+            <>
+              <span>
+                <span className="dot green" />
+                {t.page.legendLocal}
+              </span>
+              <span>
+                <span className="dot network" />
+                {t.page.legendNetwork}
+              </span>
+            </>
+          )}
+        </div>
+      )}
       <div className="panel-footer">
         <span>
           <ShieldCheck aria-hidden="true" size={14} /> {l.safety}
         </span>
-        <span>
-          {snapshot
-            ? l.scannedAt(
-                new Date(snapshot.scannedAt).toLocaleTimeString(t.locale, {
-                  hour: "2-digit",
-                  minute: "2-digit",
-                  second: "2-digit",
-                }),
-              )
-            : l.noScan}
-        </span>
+        {/* The guide shows the scan time on its "now" line. */}
+        {simple && (
+          <span>
+            {snapshot
+              ? l.scannedAt(
+                  new Date(snapshot.scannedAt).toLocaleTimeString(t.locale, {
+                    hour: "2-digit",
+                    minute: "2-digit",
+                    second: "2-digit",
+                  }),
+                )
+              : l.noScan}
+          </span>
+        )}
       </div>
     </section>
   );

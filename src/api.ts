@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type {
   ActivitySnapshot,
+  AndroidSnapshot,
   Settings,
   Snapshot,
   StopResult,
@@ -21,6 +22,11 @@ export const sampleActivity = () => invoke<ActivitySnapshot>("sample_activity");
 /** Quits applications (like ⌘Q) and stops processes from the Processes view. */
 export const stopActivity = (ids: string[], force = false) =>
   invoke<StopResult>("stop_activity", { ids, force });
+/** Phones and emulators seen by ADB, installed emulators, USB phones ADB does not see. */
+export const scanAndroid = () => invoke<AndroidSnapshot>("scan_android");
+/** Starts an installed emulator (AVD) by name. */
+export const launchEmulator = (name: string) =>
+  invoke<string>("launch_emulator", { name });
 export const openPort = (id: string, port: number) =>
   invoke<void>("open_port", { id, port });
 export const openFolder = (id: string, editor: string | null = null) =>
@@ -35,9 +41,9 @@ export const setAutostart = (enabled: boolean) =>
 /** Snapshots taken by the backend (menu bar refresh). */
 export const onSnapshot = (handler: (snapshot: Snapshot) => void) =>
   listen<Snapshot>("portlight://snapshot", (e) => handler(e.payload));
-/** "Stop…" chosen in the menu bar: the window asks for confirmation. */
-export const onConfirmStop = (handler: (id: string) => void) =>
-  listen<string>("portlight://confirm-stop", (e) => handler(e.payload));
+/** A figure chosen in the menu bar: the window shows the matching view. */
+export const onNavigate = (handler: (view: string) => void) =>
+  listen<string>("portlight://navigate", (e) => handler(e.payload));
 /** Title bar and window background follow the theme chosen in Portlight. */
 export const applyWindowTheme = async (
   preference: ThemePreference,

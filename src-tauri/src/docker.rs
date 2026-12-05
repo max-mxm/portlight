@@ -83,17 +83,22 @@ fn inspect(bin: &str, ids: &[&str]) -> Result<HashMap<String, Details>, String> 
     Ok(details)
 }
 
-/// Whether the inventoried container (same ID and start time) still runs.
-pub fn running(id: &str, started: &str) -> Result<bool, String> {
-    let bin = binary().ok_or(l("Docker unavailable", "Docker indisponible"))?;
-    Ok(inspect(&bin, &[id])?
-        .get(id)
-        .is_some_and(|d| d.running && d.started == started))
+/// The Docker client, or the error shown when there is none.
+fn client() -> Result<String, String> {
+    binary().ok_or_else(|| l("Docker unavailable", "Docker indisponible").into())
+}
+
+/// Stops containers normally (`docker stop`, 5 s grace), all in one call:
+/// Docker stops them in parallel.
+pub fn stop(ids: &[&str]) -> Result<(), String> {
+    let mut args = vec!["stop", "--time", "5"];
+    args.extend(ids);
+    output(&client()?, &args, Duration::from_secs(40)).map(|_| ())
 }
 
 /// Start time of each container among `ids` that still runs, in one call.
 pub fn running_since(ids: &[&str]) -> Result<HashMap<String, String>, String> {
-    let bin = binary().ok_or(l("Docker unavailable", "Docker indisponible"))?;
+    let bin = client()?;
     Ok(inspect(&bin, ids)?
         .into_values()
         .filter(|d| d.running)
@@ -174,7 +179,7 @@ fn rows(bin: &str, filter: Option<&str>) -> Result<Vec<Row>, String> {
 
 /// Every running container of a Compose project, ports or not: (id, name).
 pub fn compose_containers(project: &str) -> Result<Vec<(String, String)>, String> {
-    let bin = binary().ok_or(l("Docker unavailable", "Docker indisponible"))?;
+    let bin = client()?;
     let mut items: Vec<(String, String)> = rows(&bin, Some(project))?
         .into_iter()
         .filter(|row| row.compose == project)
