@@ -12,7 +12,7 @@ import {
   X,
 } from "lucide-react";
 import * as api from "../api";
-import type { Activity, ProcessInfo, Service } from "../types";
+import type { ProcessInfo, Service, StopResult } from "../types";
 import { useT } from "../i18n";
 import { useActivity } from "../hooks/useActivity";
 import { cpu, duration, memory } from "../services";
@@ -27,6 +27,8 @@ import {
 } from "../activity";
 import { CpuChart, HeatStrip, heatStep, heatThresholds } from "./ProcessCharts";
 import { Modal } from "./Modal";
+import { ConfirmActions } from "./ConfirmActions";
+import type { StopRun } from "../hooks/useStopRunner";
 
 /** One-line note under a figure, the full text on hover. */
 const Note = ({ text }: { text: string }) => <small title={text}>{text}</small>;
@@ -36,13 +38,17 @@ const TOP = 40;
 /** Line of the CPU that no process accounts for. */
 const KERNEL = "kernel";
 
+/** Stop key of a row: distinct from the services' keys of the same runner. */
+const activityKey = (id: string) => `activity:${id}`;
+
 interface Props {
   paused: boolean;
   services: Service[];
-  busy: string | null;
-  setBusy: (value: string | null) => void;
-  setToast: (value: string) => void;
-  record: (entry: Omit<Activity, "id" | "at">) => void;
+  /** What is being stopped, in any view; null when no stop runs. */
+  busy: string[] | null;
+  /** Stop keys that resisted a normal stop (see `activityKey`). */
+  resistant: Set<string>;
+  runStop: (run: StopRun) => Promise<StopResult | null>;
   /** Compact list without the CPU history. */
   simple: boolean;
 }
@@ -56,13 +62,13 @@ export function ProcessesPanel({
   paused,
   services,
   busy,
-  setBusy,
-  setToast,
-  record,
+  resistant,
+  runStop,
   simple,
 }: Props) {
   const t = useT();
   const a = t.activity;
+  const percent = (n: number) => t.units.percent(String(Math.round(n)));
   const { snapshot, history, error, refresh } = useActivity({
     paused: paused || busy !== null,
     history: !simple,
@@ -72,11 +78,9 @@ export function ProcessesPanel({
   const [sort, setSort] = useState<ActivitySort>("cpu");
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [resistant, setResistant] = useState<Set<string>>(new Set());
   const [pointing, setPointing] = useState(false);
   const [showAll, setShowAll] = useState(false);
   const [request, setRequest] = useState<Request | null>(null);
-  const [pending, setPending] = useState<string[]>([]);
   const order = useRef<string[]>([]);
   const projects = useMemo(
     () => new Map(services.map((s) => [s.pid, s.project])),
@@ -108,8 +112,8 @@ export function ProcessesPanel({
   const shown = showAll ? ids : ids.slice(0, TOP);
   const every = useMemo(() => (snapshot ? allRows(snapshot) : []), [snapshot]);
   const totals = selectionTotals(every, selected);
-  const forceable =
-    selected.size > 0 && [...selected].every((id) => resistant.has(id));
+  const resists = (id: string) => resistant.has(activityKey(id));
+  const forceable = selected.size > 0 && [...selected].every(resists);
 
   function toggle(set: Set<string>, id: string) {
     const next = new Set(set);
@@ -121,42 +125,27 @@ export function ProcessesPanel({
     if (chosen.length)
       setRequest({
         rows: chosen,
-        force: chosen.every((row) => resistant.has(row.id)),
+        force: chosen.every((row) => resists(row.id)),
       });
   }
   async function stop({ rows: chosen, force }: Request) {
     setRequest(null);
     const ids = chosen.map((row) => row.id);
-    setPending(ids);
-    setBusy("activity");
-    try {
-      const result = await api.stopActivity(ids, force);
-      setToast(result.message);
-      const names = chosen.map((row) => rowValues(row).name);
-      record({
+    const names = chosen.map((row) => rowValues(row).name);
+    const result = await runStop({
+      marks: ids,
+      keys: ids.map(activityKey),
+      call: () => api.stopActivity(ids, force),
+      entry: {
         name:
           names.length > 3
             ? `${names.slice(0, 3).join(", ")}…`
             : names.join(", "),
         ports: [],
-        message: result.message,
-        success: result.stopped,
-      });
-      setResistant((current) => {
-        const next = new Set(current);
-        for (const id of ids)
-          if (result.stopped) next.delete(id);
-          else next.add(id);
-        return next;
-      });
-      if (result.stopped) setSelected(new Set());
-    } catch (e) {
-      setToast(String(e));
-    } finally {
-      setPending([]);
-      setBusy(null);
-      await refresh();
-    }
+      },
+    });
+    if (result?.stopped) setSelected(new Set());
+    await refresh();
   }
 
   const s = snapshot?.system;
@@ -194,15 +183,15 @@ export function ProcessesPanel({
       className="stop-button"
       disabled={!stoppable || busy !== null}
       title={reason ?? undefined}
-      aria-label={`${stoppable ? (resistant.has(id) ? a.force : app ? a.quit : a.stop) : a.protected} ${name}`}
+      aria-label={`${stoppable ? (resists(id) ? a.force : app ? a.quit : a.stop) : a.protected} ${name}`}
       onClick={() => ask([id])}
     >
       <Square aria-hidden="true" size={11} />
-      {pending.includes(id)
+      {busy?.includes(id)
         ? t.row.stopping
         : !stoppable
           ? a.protected
-          : resistant.has(id)
+          : resists(id)
             ? a.force
             : app
               ? a.quit
@@ -366,11 +355,7 @@ export function ProcessesPanel({
       </div>
       <div title={a.gpuHelp}>
         <span>{a.gpu}</span>
-        <b>
-          {sensors?.gpuPercent != null
-            ? `${Math.round(sensors.gpuPercent)} %`
-            : "—"}
-        </b>
+        <b>{sensors?.gpuPercent != null ? percent(sensors.gpuPercent) : "—"}</b>
         <Note
           text={
             !sensors
@@ -416,7 +401,7 @@ export function ProcessesPanel({
         <section className="figure-strip" aria-label={a.summary}>
           <div title={s ? a.cpuScale(s.cores) : undefined}>
             <span>{a.cpu}</span>
-            <b>{s ? `${Math.round(s.cpuPercent)} %` : "—"}</b>
+            <b>{s ? percent(s.cpuPercent) : "—"}</b>
             <Note
               text={
                 s
@@ -452,22 +437,17 @@ export function ProcessesPanel({
             <div className="load-chart">
               <div className="load-heading">
                 <h2>{a.cpuChart}</h2>
-                <b className="cpu-now">
-                  {s ? `${Math.round(s.cpuPercent)} %` : "—"}
-                </b>
-                {s && (
-                  <small className="cpu-split">
-                    {a.cpuPrograms(Math.round(s.programsPercent))} ·{" "}
-                    {a.cpuKernel(Math.round(s.kernelPercent))}
-                  </small>
-                )}
+                <b className="cpu-now">{s ? percent(s.cpuPercent) : "—"}</b>
+                {/* The legend carries the split: one place for each figure. */}
                 <span className="legend-item">
                   <i className="key programs" />
                   {a.programs}
+                  {s && <b className="mono">{percent(s.programsPercent)}</b>}
                 </span>
                 <span className="legend-item">
                   <i className="key kernel" />
                   {a.kernel}
+                  {s && <b className="mono">{percent(s.kernelPercent)}</b>}
                 </span>
               </div>
               <CpuChart
@@ -524,10 +504,7 @@ export function ProcessesPanel({
       )}
       <section className="services-panel activity-panel" aria-label={a.label}>
         <div className="panel-toolbar">
-          <div className="panel-title">
-            <h2>{t.views.processes}</h2>
-            <span className="count-badge">{rows.length}</span>
-          </div>
+          <h2 className="sr-only">{t.views.processes}</h2>
           <div className="toolbar-controls">
             <div className="filter-switch" role="group" aria-label={a.filter}>
               <button aria-pressed={mine} onClick={() => setMine(true)}>
@@ -755,7 +732,7 @@ export function ProcessesPanel({
               ].map((label, i) => (
                 <span key={label}>
                   <i className={`key h${i}`} />
-                  {i === 4 ? `${label} %+` : label}
+                  {i === 4 ? `${t.units.percent(label)}+` : label}
                 </span>
               ))}
             </span>
@@ -841,21 +818,11 @@ export function ProcessesPanel({
                 );
               })}
             </ul>
-            <div className="modal-actions">
-              <button
-                className="secondary-button"
-                data-autofocus
-                onClick={() => setRequest(null)}
-              >
-                {t.common.cancel}
-              </button>
-              <button
-                className="danger-button"
-                onClick={() => void stop(request)}
-              >
-                {request.force ? a.confirmForce : a.confirm}
-              </button>
-            </div>
+            <ConfirmActions
+              label={request.force ? a.confirmForce : a.confirm}
+              onCancel={() => setRequest(null)}
+              onConfirm={() => void stop(request)}
+            />
           </div>
         </Modal>
       )}

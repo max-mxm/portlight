@@ -1,8 +1,8 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Check, TriangleAlert } from "lucide-react";
 import * as api from "../api";
-import { LANGUAGES, useT, type Language } from "../i18n";
-import type { Settings } from "../types";
+import { useT } from "../i18n";
+import { TRAY_METRICS, type Settings, type TrayMetric } from "../types";
 
 const lines = (value: string) =>
   value
@@ -13,13 +13,11 @@ const lines = (value: string) =>
 export function SettingsPanel({
   settings,
   save,
-  setLanguage,
-  setSimple,
+  setTrayMetrics,
 }: {
   settings: Settings;
   save: (next: Settings) => Promise<Settings>;
-  setLanguage: (language: Language) => void;
-  setSimple: (simple: boolean) => void;
+  setTrayMetrics: (metrics: TrayMetric[]) => void;
 }) {
   const t = useT();
   const l = t.settings;
@@ -32,12 +30,20 @@ export function SettingsPanel({
   const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(
     null,
   );
+  // Follows the stored form values only: saving a menu bar figure must not
+  // wipe what is being typed below.
+  const stored = JSON.stringify([
+    settings.reviewHours,
+    settings.projectRoots,
+    settings.devBinaries,
+    settings.editor,
+  ]);
   useEffect(() => {
     setReviewHours(String(settings.reviewHours));
     setRoots(settings.projectRoots.join("\n"));
     setBinaries(settings.devBinaries.join(", "));
     setEditor(settings.editor ?? "");
-  }, [settings]);
+  }, [stored]);
   useEffect(() => {
     if (!api.native) return;
     api
@@ -87,32 +93,30 @@ export function SettingsPanel({
           <p>{l.webOnly}</p>
         </div>
       )}
-      <div className="field">
-        <label htmlFor="language">{l.language}</label>
-        <select
-          id="language"
-          value={settings.language}
-          onChange={(e) => setLanguage(e.target.value as Language)}
-        >
-          {LANGUAGES.map(({ id, name }) => (
-            <option key={id} value={id} lang={id}>
-              {name}
-            </option>
+      <fieldset className="field metric-field">
+        <legend>{l.trayMetrics}</legend>
+        <div className="metric-choices">
+          {TRAY_METRICS.map((metric) => (
+            <label key={metric}>
+              <input
+                type="checkbox"
+                checked={settings.trayMetrics.includes(metric)}
+                onChange={(e) =>
+                  setTrayMetrics(
+                    TRAY_METRICS.filter((m) =>
+                      m === metric
+                        ? e.target.checked
+                        : settings.trayMetrics.includes(m),
+                    ),
+                  )
+                }
+              />
+              {l.trayMetricNames[metric]}
+            </label>
           ))}
-        </select>
-        <p>{l.languageText}</p>
-      </div>
-      <div className="field check-field">
-        <label>
-          <input
-            type="checkbox"
-            checked={settings.simpleView}
-            onChange={(e) => setSimple(e.target.checked)}
-          />
-          {l.simpleView}
-        </label>
-        <p>{l.simpleViewText}</p>
-      </div>
+        </div>
+        <p>{l.trayMetricsText}</p>
+      </fieldset>
       <form onSubmit={(e) => void submit(e)}>
         <div className="field">
           <label htmlFor="review-hours">{l.reviewHours}</label>

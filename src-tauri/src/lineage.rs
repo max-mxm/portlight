@@ -1,4 +1,4 @@
-use crate::{model::ProcessSummary, process::ProcessEntry};
+use crate::{model::ProcessSummary, policy, process::ProcessEntry};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Tools that start and often restart a development server.
@@ -119,12 +119,6 @@ pub fn is_shell(command: &str) -> bool {
     SHELLS.contains(&program(command).as_str())
 }
 
-fn native(command: &str) -> bool {
-    ["/System/", "/usr/libexec/", "/usr/sbin/", "/sbin/"]
-        .iter()
-        .any(|prefix| command.starts_with(prefix))
-}
-
 fn summary(entry: &ProcessEntry, ports: &BTreeMap<u32, Vec<u16>>) -> ProcessSummary {
     ProcessSummary {
         pid: entry.pid,
@@ -215,7 +209,7 @@ pub fn launch_group(
         .collect();
     if members
         .iter()
-        .any(|m| m.uid != uid || native(&m.command) || protected.contains(&m.pid))
+        .any(|m| m.uid != uid || policy::macos_service(&m.command) || protected.contains(&m.pid))
     {
         return vec![];
     }

@@ -13,7 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Scope {
     /// The listening process or container only.
     Service,
@@ -34,10 +34,6 @@ impl Scope {
     }
 }
 
-fn used_ports(ports: &BTreeSet<u16>, listening: &BTreeSet<u16>) -> Vec<u16> {
-    ports.intersection(listening).copied().collect()
-}
-
 fn alive(table: &HashMap<u32, process::ProcessEntry>, pid: u32, identity: &str) -> bool {
     table
         .get(&pid)
@@ -54,6 +50,251 @@ fn summary(service: &Service) -> ProcessSummary {
     }
 }
 
+fn protected(service: &Service) -> String {
+    service
+        .reason
+        .clone()
+        .unwrap_or(l("Protected service", "Service protégé").into())
+}
+
+/// Result of a stop, with the services whose processes resisted it.
+pub struct Stopped {
+    pub result: StopResult,
+    pub resisting: Vec<String>,
+}
+
+/// What a stop does, revalidated just before it runs: the processes to
+/// signal, the containers to stop, and the ports that should be free after.
+#[derive(Default)]
+struct Plan {
+    processes: Vec<ProcessSummary>,
+    containers: BTreeSet<String>,
+    ports: BTreeSet<u16>,
+    /// Service id and its processes, to tell which services resisted.
+    owners: Vec<(String, Vec<u32>)>,
+}
+
+impl Plan {
+    fn is_empty(&self) -> bool {
+        self.processes.is_empty() && self.containers.is_empty()
+    }
+
+    fn processes(&mut self, service: &Service, members: Vec<ProcessSummary>) {
+        self.owners
+            .push((service.id.clone(), members.iter().map(|m| m.pid).collect()));
+        for member in members {
+            if !self.processes.iter().any(|m| m.pid == member.pid) {
+                self.processes.push(member);
+            }
+        }
+    }
+
+    /// The launcher and its descendants, recomputed and checked against the
+    /// inventoried launcher.
+    fn launch_group(
+        &mut self,
+        service: &Service,
+        table: &HashMap<u32, process::ProcessEntry>,
+    ) -> Result<(), String> {
+        let group = current_launch_group(service, table)?;
+        self.ports.extend(
+            service
+                .launch_group
+                .iter()
+                .flat_map(|m| m.ports.iter().copied()),
+        );
+        self.processes(service, group);
+        Ok(())
+    }
+
+    /// Every running container of the service's Compose project, unchanged
+    /// since the scan. False when the project no longer runs.
+    fn compose(&mut self, service: &Service, inventory: &[Service]) -> Result<bool, String> {
+        let Some(project) = service.compose_project.as_deref() else {
+            return Err(l(
+                "This container does not belong to a Compose project.",
+                "Ce conteneur n’appartient pas à un projet Compose.",
+            )
+            .into());
+        };
+        self.ports.extend(
+            inventory
+                .iter()
+                .filter(|s| s.compose_project.as_deref() == Some(project))
+                .flat_map(|s| s.ports.iter().copied()),
+        );
+        let current = docker::compose_containers(project)?;
+        if current.is_empty() {
+            return Ok(false);
+        }
+        let names: Vec<&str> = current.iter().map(|(_, n)| n.as_str()).collect();
+        if names != service.compose_containers {
+            return Err(l(
+                "The project’s containers have changed. Refresh the list.",
+                "Les conteneurs du projet ont changé. Actualisez la liste.",
+            )
+            .into());
+        }
+        self.containers
+            .extend(current.into_iter().map(|(id, _)| id));
+        Ok(true)
+    }
+
+    /// Signals the processes, stops the containers, then checks what is left.
+    fn execute(self, force: bool) -> Result<Outcome, String> {
+        let survivors = if self.processes.is_empty() {
+            vec![]
+        } else {
+            signal_all(&self.processes, force)?
+        };
+        let ids: Vec<&str> = self.containers.iter().map(String::as_str).collect();
+        let containers_running = !ids.is_empty() && {
+            docker::stop(&ids)?;
+            !docker::running_since(&ids)?.is_empty()
+        };
+        Ok(Outcome {
+            nothing: self.is_empty(),
+            resisting: self
+                .owners
+                .into_iter()
+                .filter(|(_, pids)| pids.iter().any(|p| survivors.contains(p)))
+                .map(|(id, _)| id)
+                .collect(),
+            containers_running,
+            remaining_ports: scan::listening_ports()?
+                .intersection(&self.ports)
+                .copied()
+                .collect(),
+        })
+    }
+}
+
+struct Outcome {
+    /// Nothing ran anymore: no signal, no `docker stop`.
+    nothing: bool,
+    resisting: Vec<String>,
+    containers_running: bool,
+    remaining_ports: Vec<u16>,
+}
+
+/// The sentences of one kind of stop, from the worst case to the best.
+struct Wording {
+    gone: &'static str,
+    gone_ports: &'static str,
+    resist: &'static str,
+    containers: &'static str,
+    ports: &'static str,
+    done: &'static str,
+}
+
+impl Outcome {
+    fn report(self, w: Wording) -> Stopped {
+        let message = if self.nothing && self.remaining_ports.is_empty() {
+            w.gone
+        } else if self.nothing {
+            w.gone_ports
+        } else if !self.resisting.is_empty() {
+            w.resist
+        } else if self.containers_running {
+            w.containers
+        } else if !self.remaining_ports.is_empty() {
+            w.ports
+        } else {
+            w.done
+        };
+        Stopped {
+            result: StopResult {
+                stopped: self.resisting.is_empty() && !self.containers_running,
+                message: message.into(),
+                remaining_ports: self.remaining_ports,
+            },
+            resisting: self.resisting,
+        }
+    }
+}
+
+impl Default for Wording {
+    /// What every kind of stop says the same way.
+    fn default() -> Self {
+        Self {
+            gone: l(
+                "This service is no longer running. Its ports are free.",
+                "Ce service ne tourne plus. Ses ports sont libérés.",
+            ),
+            gone_ports: l(
+                "This service is no longer running, but another process uses its ports.",
+                "Ce service ne tourne plus, mais ses ports sont utilisés par un autre processus.",
+            ),
+            resist: l(
+                "Some processes resist the normal stop. You can force them to stop.",
+                "Certains processus résistent à l’arrêt normal. Vous pouvez forcer leur arrêt.",
+            ),
+            containers: l(
+                "Some containers are still running.",
+                "Certains conteneurs tournent encore.",
+            ),
+            ports: l(
+                "Stopped, but some ports are still in use.",
+                "Arrêté, mais certains ports sont encore utilisés.",
+            ),
+            done: l(
+                "Stopped. The ports are free.",
+                "Arrêté. Les ports sont libérés.",
+            ),
+        }
+    }
+}
+
+fn wording(scope: Scope) -> Wording {
+    match scope {
+        Scope::Service => Wording {
+            resist: l(
+                "The process resists the normal stop. You can force it to stop.",
+                "Le processus résiste à l’arrêt normal. Vous pouvez forcer son arrêt.",
+            ),
+            containers: l(
+                "The container is still running.",
+                "Le conteneur tourne encore.",
+            ),
+            ports: l(
+                "Service stopped, but a process still uses some of its ports.",
+                "Service arrêté, mais un processus utilise encore certains de ses ports.",
+            ),
+            done: l(
+                "Service stopped. Its ports are free.",
+                "Service arrêté. Ses ports sont libérés.",
+            ),
+            ..Wording::default()
+        },
+        Scope::Group => Wording {
+            ports: l(
+                "Processes stopped, but some ports are still in use.",
+                "Processus arrêtés, mais certains ports sont encore utilisés.",
+            ),
+            done: l(
+                "The launcher and its processes are stopped. The ports are free.",
+                "Le lanceur et ses processus sont arrêtés. Les ports sont libérés.",
+            ),
+            ..Wording::default()
+        },
+        Scope::Compose => Wording {
+            containers: l(
+                "Some containers of the project are still running.",
+                "Certains conteneurs du projet tournent encore.",
+            ),
+            ports: l(
+                "Compose project stopped, but some ports are still in use.",
+                "Projet Compose arrêté, mais certains ports sont encore utilisés.",
+            ),
+            done: l(
+                "Compose project stopped. Its ports are free.",
+                "Projet Compose arrêté. Ses ports sont libérés.",
+            ),
+            ..Wording::default()
+        },
+    }
+}
+
 /// Stops an inventoried service. `inventory` is the snapshot the service
 /// comes from; the target itself is revalidated (PID and start time, or
 /// container ID and start time) without scanning the whole machine again.
@@ -64,73 +305,37 @@ pub fn stop(
     scope: Scope,
 ) -> Result<StopResult, String> {
     if !service.stoppable {
-        return Err(service
-            .reason
-            .unwrap_or(l("Protected service", "Service protégé").into()));
+        return Err(protected(&service));
     }
+    if force && service.container_id.is_some() {
+        return Err(l(
+            "Force stop is not available for containers.",
+            "L’arrêt forcé des conteneurs n’est pas proposé.",
+        )
+        .into());
+    }
+    let mut plan = Plan {
+        ports: service.ports.iter().copied().collect(),
+        ..Plan::default()
+    };
+    let table = process::table()?;
     let running = match &service.container_id {
-        Some(id) => docker::running(id, &service.identity)?,
-        None => alive(&process::table()?, service.pid, &service.identity),
+        Some(id) => docker::running_since(&[id])?.get(id) == Some(&service.identity),
+        None => alive(&table, service.pid, &service.identity),
     };
-    if !running {
-        let ports = service.ports.iter().copied().collect();
-        let remaining_ports = used_ports(&ports, &scan::listening_ports()?);
-        return Ok(StopResult {
-            stopped: true,
-            message: if remaining_ports.is_empty() {
-                l("This service is no longer running. Its ports are free.", "Ce service ne tourne plus. Ses ports sont libérés.")
-            } else {
-                l("This service is no longer running, but another process uses its ports.", "Ce service ne tourne plus, mais ses ports sont utilisés par un autre processus.")
+    if running {
+        match (scope, &service.container_id) {
+            (Scope::Service, Some(id)) => {
+                plan.containers.insert(id.clone());
             }
-            .into(),
-            remaining_ports,
-        });
-    }
-    match scope {
-        Scope::Service => stop_service(&service, force),
-        Scope::Group => stop_group(&service, force),
-        Scope::Compose => stop_compose(&service, inventory, force),
-    }
-}
-
-fn stop_service(service: &Service, force: bool) -> Result<StopResult, String> {
-    let still_running = if let Some(id) = &service.container_id {
-        if force {
-            return Err(l(
-                "Force stop is not available for containers.",
-                "L’arrêt forcé des conteneurs n’est pas proposé.",
-            )
-            .into());
+            (Scope::Service, None) => plan.processes(&service, vec![summary(&service)]),
+            (Scope::Group, _) => plan.launch_group(&service, &table)?,
+            (Scope::Compose, _) => {
+                plan.compose(&service, inventory)?;
+            }
         }
-        let bin = docker::binary().ok_or(l("Docker unavailable", "Docker indisponible"))?;
-        process::output(&bin, &["stop", "--time", "5", id], Duration::from_secs(12))?;
-        docker::running(id, &service.identity)?
-    } else {
-        !signal_all(&[summary(service)], force)?.is_empty()
-    };
-    let ports = service.ports.iter().copied().collect();
-    let remaining_ports = used_ports(&ports, &scan::listening_ports()?);
-    let message = if still_running {
-        l(
-            "The process resists the normal stop. You can force it to stop.",
-            "Le processus résiste à l’arrêt normal. Vous pouvez forcer son arrêt.",
-        )
-    } else if !remaining_ports.is_empty() {
-        l(
-            "Service stopped, but a process still uses some of its ports.",
-            "Service arrêté, mais un processus utilise encore certains de ses ports.",
-        )
-    } else {
-        l(
-            "Service stopped. Its ports are free.",
-            "Service arrêté. Ses ports sont libérés.",
-        )
-    };
-    Ok(StopResult {
-        stopped: !still_running,
-        message: message.into(),
-        remaining_ports,
-    })
+    }
+    Ok(plan.execute(force)?.report(wording(scope)).result)
 }
 
 /// Signals owned processes whose identity (PID + start time) is unchanged,
@@ -219,149 +424,20 @@ fn current_launch_group(
     Ok(group)
 }
 
-fn stop_group(service: &Service, force: bool) -> Result<StopResult, String> {
-    let group = current_launch_group(service, &process::table()?)?;
-    let survivors = signal_all(&group, force)?;
-    let ports: BTreeSet<u16> = service
-        .launch_group
-        .iter()
-        .flat_map(|m| m.ports.iter().copied())
-        .chain(service.ports.iter().copied())
-        .collect();
-    let remaining_ports = used_ports(&ports, &scan::listening_ports()?);
-    let message = if !survivors.is_empty() {
-        l(
-            "Some processes resist the normal stop. You can force them to stop.",
-            "Certains processus résistent à l’arrêt normal. Vous pouvez forcer leur arrêt.",
-        )
-    } else if !remaining_ports.is_empty() {
-        l(
-            "Processes stopped, but some ports are still in use.",
-            "Processus arrêtés, mais certains ports sont encore utilisés.",
-        )
-    } else {
-        l(
-            "The launcher and its processes are stopped. The ports are free.",
-            "Le lanceur et ses processus sont arrêtés. Les ports sont libérés.",
-        )
-    };
-    Ok(StopResult {
-        stopped: survivors.is_empty(),
-        message: message.into(),
-        remaining_ports,
-    })
-}
-
-fn stop_compose(
-    service: &Service,
-    inventory: &[Service],
-    force: bool,
-) -> Result<StopResult, String> {
-    if force {
-        return Err(l(
-            "Force stop is not available for containers.",
-            "L’arrêt forcé des conteneurs n’est pas proposé.",
-        )
-        .into());
-    }
-    let Some(project) = service.compose_project.as_deref() else {
-        return Err(l(
-            "This container does not belong to a Compose project.",
-            "Ce conteneur n’appartient pas à un projet Compose.",
-        )
-        .into());
-    };
-    let containers = docker::compose_containers(project)?;
-    let names: Vec<&str> = containers.iter().map(|(_, n)| n.as_str()).collect();
-    if names != service.compose_containers {
-        return Err(l(
-            "The project’s containers have changed. Refresh the list.",
-            "Les conteneurs du projet ont changé. Actualisez la liste.",
-        )
-        .into());
-    }
-    let bin = docker::binary().ok_or(l("Docker unavailable", "Docker indisponible"))?;
-    let mut args = vec!["stop", "--time", "5"];
-    args.extend(containers.iter().map(|(id, _)| id.as_str()));
-    process::output(&bin, &args, Duration::from_secs(30))?;
-    let ports: BTreeSet<u16> = inventory
-        .iter()
-        .filter(|s| s.compose_project.as_deref() == Some(project))
-        .chain(std::iter::once(service))
-        .flat_map(|s| s.ports.iter().copied())
-        .collect();
-    let still_running = !docker::compose_containers(project)?.is_empty();
-    let remaining_ports = used_ports(&ports, &scan::listening_ports()?);
-    Ok(StopResult {
-        stopped: !still_running,
-        message: if still_running {
-            l(
-                "Some containers of the project are still running.",
-                "Certains conteneurs du projet tournent encore.",
-            )
-        } else if !remaining_ports.is_empty() {
-            l(
-                "Compose project stopped, but some ports are still in use.",
-                "Projet Compose arrêté, mais certains ports sont encore utilisés.",
-            )
-        } else {
-            l(
-                "Compose project stopped. Its ports are free.",
-                "Projet Compose arrêté. Ses ports sont libérés.",
-            )
-        }
-        .into(),
-        remaining_ports,
-    })
-}
-
-/// Result of a grouped stop and the services whose processes resisted.
-pub struct GroupStop {
-    pub result: StopResult,
-    pub resisting: Vec<String>,
-}
-
-/// Stops the services of a project group at once. Each process goes with its
-/// launcher when it has one. Containers go with their whole Compose project
-/// and are stopped by a single `docker stop`, which Docker runs in parallel.
-/// `force` only applies to processes: containers are always stopped normally.
+/// Stops the services of a project group at once, each as far as it safely
+/// goes: a process with its launcher when it has one, a container with its
+/// whole Compose project. Everything is revalidated before the first signal;
+/// `force` only applies to processes, containers are always stopped normally.
 pub fn stop_many(
     services: &[Service],
     inventory: &[Service],
     force: bool,
-) -> Result<GroupStop, String> {
-    if let Some(protected) = services.iter().find(|s| !s.stoppable) {
-        return Err(protected
-            .reason
-            .clone()
-            .unwrap_or(l("Protected service", "Service protégé").into()));
+) -> Result<Stopped, String> {
+    if let Some(service) = services.iter().find(|s| !s.stoppable) {
+        return Err(protected(service));
     }
-    let (containers, processes): (Vec<&Service>, Vec<&Service>) =
-        services.iter().partition(|s| s.container_id.is_some());
-
-    // Processes: revalidate everything before the first signal.
     let table = process::table()?;
-    let mut members: Vec<ProcessSummary> = Vec::new();
-    let mut owners: Vec<(&str, Vec<u32>)> = Vec::new();
-    for service in processes {
-        if !alive(&table, service.pid, &service.identity) {
-            continue;
-        }
-        let group = if service.launch_group.is_empty() {
-            vec![summary(service)]
-        } else {
-            current_launch_group(service, &table)?
-        };
-        owners.push((&service.id, group.iter().map(|m| m.pid).collect()));
-        for member in group {
-            if !members.iter().any(|m| m.pid == member.pid) {
-                members.push(member);
-            }
-        }
-    }
-
-    // Containers: the running ones, with the rest of their Compose project.
-    let ids: Vec<&str> = containers
+    let ids: Vec<&str> = services
         .iter()
         .filter_map(|s| s.container_id.as_deref())
         .collect();
@@ -370,103 +446,46 @@ pub fn stop_many(
     } else {
         docker::running_since(&ids)?
     };
-    let mut targets: BTreeSet<String> = BTreeSet::new();
+    let mut plan = Plan::default();
     let mut projects: BTreeSet<&str> = BTreeSet::new();
-    for service in &containers {
-        match service.compose_project.as_deref() {
-            Some(project) => {
-                if !projects.insert(project) {
-                    continue;
-                }
-                let current = docker::compose_containers(project)?;
-                let names: Vec<&str> = current.iter().map(|(_, n)| n.as_str()).collect();
-                // Already stopped since the scan: nothing to do.
-                if current.is_empty() {
-                    continue;
-                }
-                if names != service.compose_containers {
-                    return Err(l(
-                        "The project’s containers have changed. Refresh the list.",
-                        "Les conteneurs du projet ont changé. Actualisez la liste.",
-                    )
-                    .into());
-                }
-                targets.extend(current.into_iter().map(|(id, _)| id));
+    for service in services {
+        plan.ports.extend(service.ports.iter().copied());
+        match &service.container_id {
+            None if !alive(&table, service.pid, &service.identity) => {}
+            None if service.launch_group.is_empty() => {
+                plan.processes(service, vec![summary(service)])
             }
-            None => {
-                let id = service.container_id.as_deref().unwrap_or_default();
+            None => plan.launch_group(service, &table)?,
+            Some(_) if service.compose_project.is_some() => {
+                // One pass per project, already stopped since the scan or not.
+                if projects.insert(service.compose_project.as_deref().unwrap_or_default()) {
+                    plan.compose(service, inventory)?;
+                }
+            }
+            Some(id) => {
                 if running.get(id) == Some(&service.identity) {
-                    targets.insert(id.to_owned());
+                    plan.containers.insert(id.clone());
                 }
             }
         }
     }
-
-    let survivors = if members.is_empty() {
-        vec![]
-    } else {
-        signal_all(&members, force)?
-    };
-    let mut containers_running = false;
-    if !targets.is_empty() {
-        let bin = docker::binary().ok_or(l("Docker unavailable", "Docker indisponible"))?;
-        let mut args = vec!["stop", "--time", "5"];
-        args.extend(targets.iter().map(String::as_str));
-        process::output(&bin, &args, Duration::from_secs(40))?;
-        let ids: Vec<&str> = targets.iter().map(String::as_str).collect();
-        containers_running = !docker::running_since(&ids)?.is_empty();
-    }
-
-    let ports: BTreeSet<u16> = inventory
-        .iter()
-        .filter(|s| {
-            s.compose_project
-                .as_deref()
-                .is_some_and(|p| projects.contains(p))
-        })
-        .chain(services)
-        .flat_map(|s| s.ports.iter().copied())
-        .collect();
-    let remaining_ports = used_ports(&ports, &scan::listening_ports()?);
-    let resisting: Vec<String> = owners
-        .into_iter()
-        .filter(|(_, pids)| pids.iter().any(|p| survivors.contains(p)))
-        .map(|(id, _)| id.to_owned())
-        .collect();
-    let message = if members.is_empty() && targets.is_empty() {
-        l(
-            "These services are no longer running.",
-            "Ces services ne tournent plus.",
-        )
-    } else if !resisting.is_empty() {
-        l(
-            "Some processes resist the normal stop. You can force them to stop.",
-            "Certains processus résistent à l’arrêt normal. Vous pouvez forcer leur arrêt.",
-        )
-    } else if containers_running {
-        l(
-            "Some containers are still running.",
-            "Certains conteneurs tournent encore.",
-        )
-    } else if !remaining_ports.is_empty() {
-        l(
+    let gone = l(
+        "These services are no longer running.",
+        "Ces services ne tournent plus.",
+    );
+    Ok(plan.execute(force)?.report(Wording {
+        gone,
+        gone_ports: gone,
+        ports: l(
             "Group stopped, but some ports are still in use.",
             "Groupe arrêté, mais certains ports sont encore utilisés.",
-        )
-    } else {
-        l(
+        ),
+        done: l(
             "Group stopped. Its ports are free.",
             "Groupe arrêté. Ses ports sont libérés.",
-        )
-    };
-    Ok(GroupStop {
-        result: StopResult {
-            stopped: resisting.is_empty() && !containers_running,
-            message: message.into(),
-            remaining_ports,
-        },
-        resisting,
-    })
+        ),
+        ..Wording::default()
+    }))
 }
 
 /// Asks an application to quit like ⌘Q, or forces it like "Force Quit".
@@ -487,7 +506,7 @@ fn quit_app(pid: u32, force: bool) -> bool {
 /// Quits the applications and stops the processes chosen in the Processes
 /// view. Each target was resolved from the last sample; processes that
 /// have exited since are skipped, the others are revalidated.
-pub fn stop_activity(targets: Vec<(String, Target)>, force: bool) -> Result<GroupStop, String> {
+pub fn stop_activity(targets: Vec<(String, Target)>, force: bool) -> Result<Stopped, String> {
     let table = process::table()?;
     let uid = unsafe { libc::geteuid() };
     let live = |p: &ProcessSummary| alive(&table, p.pid, &p.identity);
@@ -529,7 +548,7 @@ pub fn stop_activity(targets: Vec<(String, Target)>, force: bool) -> Result<Grou
         }
     }
     if watched.is_empty() {
-        return Ok(GroupStop {
+        return Ok(Stopped {
             result: StopResult {
                 stopped: true,
                 message: l(
@@ -576,7 +595,7 @@ pub fn stop_activity(targets: Vec<(String, Target)>, force: bool) -> Result<Grou
             "Certains processus résistent à l’arrêt normal. Vous pouvez forcer leur arrêt.",
         )
     };
-    Ok(GroupStop {
+    Ok(Stopped {
         result: StopResult {
             stopped: resisting.is_empty(),
             message: message.into(),

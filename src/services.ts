@@ -1,5 +1,11 @@
 import type { Messages } from "./i18n";
-import type { ProcessSummary, Service, StopScope, View } from "./types";
+import type {
+  ProcessSummary,
+  Service,
+  StopRequest,
+  StopScope,
+  View,
+} from "./types";
 export const DEFAULT_REVIEW_HOURS = 8;
 export function isOld(s: Service, reviewHours = DEFAULT_REVIEW_HOURS) {
   return s.kind === "process" && s.elapsedSeconds >= reviewHours * 3600;
@@ -29,6 +35,38 @@ export function visibleServices(
         .includes(term)
     );
   });
+}
+/** A heading of the service list. `id` is what stays folded between
+ *  launches: the project, or "/age" (a folder name never holds a slash) for
+ *  the single group of the uptime order, whatever the language. */
+export interface ServiceGroup {
+  id: string;
+  name: string;
+  items: Service[];
+}
+export const AGE_GROUP = "/age";
+export function groupServices(
+  visible: Service[],
+  sort: "project" | "age",
+  ageName: string,
+): ServiceGroup[] {
+  const items = [...visible].sort((a, b) =>
+    sort === "age"
+      ? b.elapsedSeconds - a.elapsedSeconds
+      : a.project.localeCompare(b.project) || a.ports[0] - b.ports[0],
+  );
+  const groups = new Map<string, ServiceGroup>();
+  for (const s of items) {
+    const id = sort === "age" ? AGE_GROUP : s.project;
+    const group = groups.get(id) ?? {
+      id,
+      name: sort === "age" ? ageName : s.project,
+      items: [],
+    };
+    group.items.push(s);
+    groups.set(id, group);
+  }
+  return [...groups.values()];
 }
 /** ":3000" or "3000" alone designates a port. */
 export function portQuery(query: string): number | null {
@@ -127,6 +165,98 @@ export function groupStopCommand(members: Service[], force: boolean) {
   ]
     .filter(Boolean)
     .join("\n");
+}
+/** What the confirmation shows: an icon and the texts it picks. */
+export type StopKind =
+  "project" | "group" | "compose" | "container" | "process";
+/** Everything a stop touches, worked out once for the confirmation, the
+ *  progress marks and the history. */
+export interface StopPlan {
+  kind: StopKind;
+  /** Remembers that a normal stop resisted, to offer the force stop. */
+  key: string;
+  /** Shown as "Stopping…" while it runs: the service row or the group. */
+  mark: string;
+  /** Group, Compose project or service name. */
+  name: string;
+  /** Project of the service, or how many services the group holds. */
+  context: string;
+  /** Ports of what was chosen, shown in the confirmation. */
+  ports: number[];
+  /** Every port the stop should free, for the history. */
+  freed: number[];
+  historyName: string;
+  processes: ProcessSummary[];
+  containers: string[];
+  command: string;
+}
+const sortedPorts = (list: Service[]) =>
+  [...new Set(list.flatMap((s) => s.ports))].sort((a, b) => a - b);
+export function stopPlan(
+  request: StopRequest,
+  services: Service[],
+  t: Messages,
+): StopPlan {
+  const { force } = request;
+  if (request.scope === "project") {
+    const { name, members } = request;
+    const projects = new Set(members.map((m) => m.composeProject));
+    const key = resistantKey("project", name);
+    return {
+      kind: "project",
+      key,
+      mark: key,
+      name,
+      context: t.confirm.projectSummary(members.length),
+      ports: sortedPorts(members),
+      freed: sortedPorts(
+        services.filter(
+          (x) =>
+            members.some((m) => m.id === x.id) ||
+            (x.composeProject !== null && projects.has(x.composeProject)),
+        ),
+      ),
+      historyName: t.page.historyProject(name),
+      processes: groupProcesses(members),
+      containers: groupContainers(members),
+      command: groupStopCommand(members, force),
+    };
+  }
+  const { service: s, scope } = request;
+  const base = {
+    key: resistantKey(scope, s.id),
+    mark: s.id,
+    name: s.name,
+    context: s.project,
+    ports: sortedPorts([s]),
+    freed: sortedPorts([s]),
+    historyName: s.name,
+    processes: [] as ProcessSummary[],
+    containers: [] as string[],
+    command: stopCommand(s, scope, force),
+  };
+  if (scope === "group")
+    return {
+      ...base,
+      kind: "group",
+      freed: [...new Set(s.launchGroup.flatMap((p) => p.ports))].sort(
+        (a, b) => a - b,
+      ),
+      historyName: t.page.historyGroup(s.name),
+      processes: s.launchGroup,
+    };
+  if (scope === "compose") {
+    const project = s.composeProject ?? "";
+    return {
+      ...base,
+      kind: "compose",
+      name: project,
+      freed: sortedPorts(services.filter((x) => x.composeProject === project)),
+      historyName: t.page.historyCompose(project),
+      containers: s.composeContainers,
+    };
+  }
+  return { ...base, kind: s.kind === "docker" ? "container" : "process" };
 }
 /** Equivalent command shown before a stop, never executed by a shell. */
 export function stopCommand(s: Service, scope: StopScope, force: boolean) {

@@ -24,19 +24,25 @@
   <img src="https://img.shields.io/badge/Vitest-6E9F18?style=flat-square&logo=vitest&logoColor=white" alt="Vitest">
 </p>
 
-![Portlight — overview of local ports and services](docs/images/portlight-overview.jpg)
+![Portlight: services of a project on the programme guide, with a server running past the review threshold](docs/images/portlight-overview.jpg)
 
 No HTTP server in production, no account, no telemetry, no cloud. English by default, French available; light, dark or system theme.
 
 ## Features
 
 - **Ports and servers**: every listening TCP port with its process or Docker container, grouped by git repository (worktrees included). Search by port, name, PID, command or project; fold groups or stop a whole group.
-- **Safe stops**: normal stop (`SIGTERM`) first, check that ports are released, force stop only if the process resists. A launcher (`npm`, `pnpm`, `turbo`, `nodemon`…) stops with the processes it started. Containers stop with `docker stop --time 5`, alone or with their Compose project, never the Docker engine.
+- **Safe stops**: normal stop (`SIGTERM`) first, check that ports are released, force stop only if the process resists. One stop at a time, whatever the view. A launcher (`npm`, `pnpm`, `turbo`, `nodemon`…) stops with the processes it started. Containers stop with `docker stop --time 5`, alone or with their Compose project, never the Docker engine.
 - **To review**: development processes running for 8 hours or more, with their recent CPU and memory.
 - **Processes**: a visual `top`. Two minutes of CPU history, a heat strip per application, memory pressure, swap, temperature, fans, GPU and power of the Mac, then every process grouped by application. Quit apps like `⌘Q`, or select several items to see what they would free.
 - **Programme guide or simplified view**: services drawn as blocks on a timeline up to now, with the review threshold marked; or, from Settings or the top bar, compact lists with an age meter.
-- **Menu bar**: occupied development ports and a stop shortcut per service, always confirmed in the window.
+- **Menu bar**: the health of the Mac next to the icon (CPU, memory and temperature by default; fan, disk, network and battery on demand), with ⚠︎ when something deserves a look: memory pressure, thermal throttling, low disk or battery. The menu details each figure and opens the Processes view.
+- **Android**: phones, tablets and emulators seen by ADB, installed emulators ready to launch, and phones plugged in over USB that ADB does not see yet, each with the step that makes it usable.
 - **Everyday**: open a web port, the project folder or your editor, copy the stop command, keep the last 50 actions. `⌘K` quick actions (`:3000` frees port 3000), `⌘F` search, `⌘R` refresh.
+
+<p align="center">
+  <img src="docs/images/portlight-processes.jpg" width="49%" alt="Processes view in the dark theme: CPU history, memory, sensors and processes grouped by application">
+  <img src="docs/images/portlight-android.jpg" width="49%" alt="Android view: a phone waiting for USB debugging approval, a ready phone, a running emulator and an installed one">
+</p>
 
 ## Getting started
 
@@ -51,12 +57,14 @@ npm run app:dev
 
 `npm run dev` starts only the web interface (Vite on `127.0.0.1:1420`), which cannot inspect or stop processes.
 
-To build the app, then get a JSON snapshot without opening the window:
+To build the app, then get a JSON snapshot, the menu bar figures or the Android devices without opening the window:
 
 ```sh
 npm run app:build
 open src-tauri/target/release/bundle/macos/Portlight.app
 src-tauri/target/release/portlight --scan-json
+src-tauri/target/release/portlight --vitals
+src-tauri/target/release/portlight --android-json
 ```
 
 The local build is neither signed with a Developer ID nor notarized.
@@ -73,8 +81,10 @@ System commands never go through a shell. Settings and history stay on the Mac.
 | ---------------------------------------------------------------- | ---------------------------------------------------------- |
 | `src-tauri/src/scan.rs`, `docker.rs`, `project.rs`, `lineage.rs` | Inventory: ports, containers, projects, launcher chains    |
 | `src-tauri/src/monitor.rs`, `sensors.rs`                         | Processes view: CPU, memory, SMC sensors, GPU              |
-| `src-tauri/src/actions.rs`, `process.rs`                         | Revalidation, signals, Docker stops, shell-free execution  |
-| `src-tauri/src/lib.rs`, `tray.rs`, `settings.rs`, `i18n.rs`      | IPC commands, menu bar, settings, backend texts            |
+| `src-tauri/src/actions.rs`, `gate.rs`, `policy.rs`, `process.rs` | Revalidation, signals, protections, shell-free execution   |
+| `src-tauri/src/vitals.rs`, `tray.rs`                             | Menu bar: health of the Mac, alerts                        |
+| `src-tauri/src/android.rs`                                       | Android view: ADB, emulators, USB phones                   |
+| `src-tauri/src/lib.rs`, `settings.rs`, `i18n.rs`                 | IPC commands, settings, backend texts                      |
 | `src/`                                                           | React interface, hooks, English and French texts (`i18n/`) |
 
 ## Limitations
@@ -84,7 +94,8 @@ System commands never go through a shell. Settings and history stay on the Mac.
 - Identity relies on the PID and start time from `ps` (one-second precision), checked again before each signal. This reduces the risk of PID reuse without the guarantee of a process handle; a supervisor may restart a process, and Portlight reports a port still occupied.
 - Launcher groups are offered only for launchers started from a shell or reparented to launchd, never for one started by an IDE or an agent.
 - In the Processes view, CPU is a share of the whole Mac (all cores = 100 %), so the lines add up to the gauge; an “unattributed” line shows what no process accounts for. Memory is the Activity Monitor footprint for your processes, resident memory (`≈`) for the others. Sensors come from undocumented SMC keys, as in Stats and macmon; a figure the Mac does not expose stays empty. No CPU or memory for containers.
-- No background service: refresh every 10 s while the window is visible, every 30 s from the menu bar, Processes sampled every 2 s only while visible. Launch at login is optional.
+- No background service: refresh every 10 s while the window is visible, Processes sampled every 2 s and ADB queried every 3 s only while their view is visible. The menu bar reads its figures every 3 s without starting any process. Launch at login is optional.
+- Android devices need `adb` from the Android SDK (`ANDROID_HOME`, `~/Library/Android/sdk` or Homebrew). Listing devices starts the ADB server.
 
 ## Checks
 

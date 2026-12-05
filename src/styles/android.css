@@ -1,0 +1,141 @@
+/* Android: one row per phone or emulator, same mobilier as the simplified list. */
+.android-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.android-summary.attention {
+  color: var(--text);
+  font-weight: 700;
+}
+.android-notice {
+  margin: 0 16px 14px;
+}
+.android-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.android-row {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr) minmax(0, 1.1fr) 108px;
+  align-items: center;
+  gap: 12px;
+  min-height: 58px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--rule);
+}
+.android-row:hover {
+  background: var(--surface-hover);
+}
+.android-ident {
+  --tone: var(--tool-block);
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  color: var(--text);
+  font-family: "JetBrains Mono Variable", monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.android-ident::before {
+  content: "";
+  flex-shrink: 0;
+  width: 10px;
+  height: 10px;
+  background: var(--tone);
+}
+.android-ident.ready {
+  --tone: var(--mint);
+}
+.android-ident.attention {
+  --tone: var(--yellow);
+}
+/* Starting is a fact in progress: an outlined square, like network access. */
+.android-ident.starting::before {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--green);
+}
+.android-ident.idle::before {
+  box-shadow: inset 0 0 0 1px var(--muted);
+}
+.android-name,
+.android-state {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.android-name strong {
+  overflow: hidden;
+  font-size: 14.5px;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.android-name > span {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.android-name code,
+.android-path {
+  font-family: "JetBrains Mono Variable", monospace;
+  font-size: 11.5px;
+}
+.android-state strong {
+  font-size: 13px;
+  font-weight: 700;
+}
+.android-state small {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+/* Launching is not stopping: the play mark stays green, never pink. */
+.stop-button.launch-button svg {
+  color: var(--green);
+  fill: currentColor;
+}
+.launch-button:hover:not(:disabled) {
+  background: var(--accent-soft);
+  color: var(--text);
+  border-color: var(--line);
+}
+.launch-button:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+.android-empty {
+  padding: 16px 14px;
+  border-bottom: 1px solid var(--rule);
+  color: var(--muted);
+  font-size: 13px;
+}
+.android-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+}
+.android-legend > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.android-path {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 900px) {
+  .android-row {
+    grid-template-columns: 80px minmax(0, 1fr) 108px;
+  }
+  .android-state {
+    grid-column: 2 / 3;
+  }
+}

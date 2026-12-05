@@ -11,6 +11,7 @@ export const defaultSettings = (): Settings => ({
   editor: null,
   language: cachedLanguage(),
   simpleView: false,
+  trayMetrics: ["cpu", "memory", "temperature"],
 });
 
 /** Settings stored by the backend, shared with the scan. */

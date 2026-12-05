@@ -55,16 +55,26 @@ export interface Settings {
   language: "en" | "fr";
   /** Compact lists instead of the programme guide and the CPU history. */
   simpleView: boolean;
+  /** Figures shown next to the menu bar icon, in display order. */
+  trayMetrics: TrayMetric[];
 }
+export const TRAY_METRICS = [
+  "cpu",
+  "memory",
+  "temperature",
+  "fan",
+  "disk",
+  "network",
+  "battery",
+] as const;
+export type TrayMetric = (typeof TRAY_METRICS)[number];
 /** service: the listener only · group: its launcher and descendants · compose: the whole Compose project · project: every stoppable service of a project group */
 export type StopScope = "service" | "group" | "compose" | "project";
-export interface StopRequest {
-  service: Service;
-  force: boolean;
-  scope: StopScope;
-  /** Project scope: the group name and the services it stops. */
-  group?: { name: string; members: Service[] };
-}
+/** A stop waiting for confirmation: one service at a given scope, or every
+ *  stoppable service of a project group. */
+export type StopRequest =
+  | { scope: Exclude<StopScope, "project">; service: Service; force: boolean }
+  | { scope: "project"; name: string; members: Service[]; force: boolean };
 export type ThemePreference = "system" | "light" | "dark";
 export type View =
   | "all"
@@ -73,6 +83,7 @@ export type View =
   | "old"
   | "system"
   | "processes"
+  | "android"
   | "history"
   | "settings";
 export interface SystemStats {
@@ -151,4 +162,53 @@ export interface ActivitySnapshot {
   apps: AppGroup[];
   processes: ProcessInfo[];
   sampledAt: number;
+}
+export type AndroidTransport = "usb" | "wifi" | "emulator";
+export type AndroidState =
+  | "ready"
+  | "booting"
+  | "unauthorized"
+  | "offline"
+  | "noPermissions"
+  | "recovery"
+  | "bootloader"
+  | "sideload"
+  /** Plugged in over USB, invisible to ADB. */
+  | "usbOnly"
+  | "unknown";
+export interface AndroidDevice {
+  /** ADB serial, or the USB serial number for a phone ADB does not see. */
+  serial: string;
+  transport: AndroidTransport;
+  state: AndroidState;
+  model: string | null;
+  manufacturer: string | null;
+  androidVersion: string | null;
+  sdk: number | null;
+  /** AVD of a running emulator. */
+  avd: string | null;
+  /** Console port of an emulator. */
+  port: number | null;
+  battery: number | null;
+  charging: boolean | null;
+  /** Phone seen over USB without ADB, exposing an ADB interface. */
+  adbInterface: boolean;
+}
+/** An emulator installed on this Mac. */
+export interface Avd {
+  name: string;
+  displayName: string;
+  api: string | null;
+  device: string | null;
+  abi: string | null;
+  tag: string | null;
+  running: boolean;
+}
+export interface AndroidSnapshot {
+  adbPath: string | null;
+  emulatorPath: string | null;
+  devices: AndroidDevice[];
+  avds: Avd[];
+  warnings: string[];
+  scannedAt: number;
 }

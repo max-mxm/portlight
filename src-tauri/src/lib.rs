@@ -1,33 +1,31 @@
 use crate::i18n::l;
 mod actions;
+mod android;
 mod docker;
+mod gate;
 mod i18n;
 mod lineage;
 mod model;
 mod monitor;
+mod policy;
 mod process;
 mod project;
 mod scan;
 mod sensors;
 mod settings;
 mod tray;
+mod vitals;
 use actions::Scope;
+use gate::{lock, StopGate, StopKey};
 use model::{Service, Snapshot, StopResult};
 use settings::Settings;
-use std::{
-    collections::HashSet,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Mutex,
-    },
-    time::{Duration, SystemTime, UNIX_EPOCH},
-};
+use std::{sync::Mutex, time::Duration};
 use tauri::{window::Color, AppHandle, Emitter, Manager, RunEvent, Theme, WindowEvent};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 
 const SNAPSHOT_EVENT: &str = "portlight://snapshot";
-/// Keeps the menu bar count current while the window is hidden.
-const TRAY_REFRESH: Duration = Duration::from_secs(30);
+/// Health figures of the menu bar.
+const VITALS_REFRESH: Duration = Duration::from_secs(3);
 
 /// Previous counters and last sample of the Processes view.
 #[derive(Default)]
@@ -39,27 +37,27 @@ struct Activity {
 #[derive(Default)]
 struct Inventory {
     snapshot: Mutex<Option<Snapshot>>,
-    resistant: Mutex<HashSet<String>>,
-    stopping: AtomicBool,
 }
 
-fn store(app: &AppHandle, snapshot: &Snapshot) -> Result<(), String> {
-    *app.state::<Inventory>()
-        .snapshot
-        .lock()
-        .map_err(|_| l("Inventory unavailable", "Inventaire indisponible"))? =
-        Some(snapshot.clone());
-    tray::update(app, snapshot);
-    Ok(())
+impl Inventory {
+    fn store(&self, snapshot: &Snapshot) {
+        *lock(&self.snapshot) = Some(snapshot.clone());
+    }
+
+    /// The services of the last scan, read once: a stop and its inventory
+    /// always come from the same snapshot.
+    fn services(&self) -> Vec<Service> {
+        lock(&self.snapshot)
+            .as_ref()
+            .map(|s| s.services.clone())
+            .unwrap_or_default()
+    }
 }
 
-fn find(state: &Inventory, id: &str) -> Result<Service, String> {
-    state
-        .snapshot
-        .lock()
-        .map_err(|_| l("Inventory unavailable", "Inventaire indisponible"))?
-        .as_ref()
-        .and_then(|s| s.services.iter().find(|s| s.id == id))
+fn find(services: &[Service], id: &str) -> Result<Service, String> {
+    services
+        .iter()
+        .find(|s| s.id == id)
         .cloned()
         .ok_or_else(|| {
             l(
@@ -70,35 +68,26 @@ fn find(state: &Inventory, id: &str) -> Result<Service, String> {
         })
 }
 
-/// Scans outside the UI thread, then updates the tray and the window.
+/// Scans outside the UI thread, then sends the result to the window.
 pub fn refresh_in_background(app: AppHandle) {
     std::thread::spawn(move || {
         if let Ok(snapshot) = scan::snapshot() {
-            if store(&app, &snapshot).is_ok() {
-                let _ = app.emit(SNAPSHOT_EVENT, &snapshot);
-            }
+            app.state::<Inventory>().store(&snapshot);
+            let _ = app.emit(SNAPSHOT_EVENT, &snapshot);
         }
     });
 }
 
-fn start_tray_refresh(app: AppHandle) {
-    std::thread::spawn(move || loop {
-        std::thread::sleep(TRAY_REFRESH);
-        let state = app.state::<Inventory>();
-        if state.stopping.load(Ordering::SeqCst) {
-            continue;
-        }
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as u64;
-        // The visible window already refreshes every 10 seconds.
-        let fresh = state.snapshot.lock().ok().and_then(|s| {
-            s.as_ref()
-                .map(|s| now.saturating_sub(s.scanned_at) < 25_000)
-        });
-        if fresh != Some(true) {
-            refresh_in_background(app.clone());
+/// Samples the health of the Mac for the menu bar, without any process.
+fn start_vitals(app: AppHandle) {
+    std::thread::spawn(move || {
+        let mut sampler = vitals::Sampler::default();
+        // The first CPU and network figures need a second reading.
+        sampler.sample();
+        std::thread::sleep(Duration::from_secs(1));
+        loop {
+            tray::tick(&app, sampler.sample());
+            std::thread::sleep(VITALS_REFRESH);
         }
     });
 }
@@ -108,7 +97,7 @@ async fn scan_services(app: AppHandle) -> Result<Snapshot, String> {
     let snapshot = tauri::async_runtime::spawn_blocking(scan::snapshot)
         .await
         .map_err(|e| e.to_string())??;
-    store(&app, &snapshot)?;
+    app.state::<Inventory>().store(&snapshot);
     Ok(snapshot)
 }
 
@@ -118,60 +107,18 @@ async fn stop_service(
     force: bool,
     scope: String,
     state: tauri::State<'_, Inventory>,
+    gate: tauri::State<'_, StopGate>,
 ) -> Result<StopResult, String> {
     let scope = Scope::parse(&scope)?;
-    let key = format!("{scope:?}:{id}");
-    if force
-        && !state
-            .resistant
-            .lock()
-            .map_err(|_| l("State unavailable", "État indisponible"))?
-            .contains(&key)
-    {
-        return Err(l(
-            "Try a normal stop first.",
-            "Essayez d’abord un arrêt normal.",
-        )
-        .into());
-    }
-    let service = find(&state, &id)?;
-    let inventory = state
-        .snapshot
-        .lock()
-        .map_err(|_| l("Inventory unavailable", "Inventaire indisponible"))?
-        .as_ref()
-        .map(|s| s.services.clone())
-        .unwrap_or_default();
-    if state
-        .stopping
-        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-        .is_err()
-    {
-        return Err(l(
-            "A stop is already in progress. Please wait a moment.",
-            "Un arrêt est déjà en cours. Patientez un instant.",
-        )
-        .into());
-    }
-    let result = tauri::async_runtime::spawn_blocking(move || {
-        actions::stop(service, &inventory, force, scope)
+    let inventory = state.services();
+    let service = find(&inventory, &id)?;
+    let key = StopKey::Service(scope, id);
+    gate.run(vec![key.clone()], force, move || {
+        let result = actions::stop(service, &inventory, force, scope)?;
+        let resisting = if result.stopped { vec![] } else { vec![key] };
+        Ok((result, resisting))
     })
     .await
-    .map_err(|e| e.to_string())
-    .and_then(|result| result);
-    state.stopping.store(false, Ordering::SeqCst);
-    if let Ok(result) = &result {
-        let mut resistant = state
-            .resistant
-            .lock()
-            .map_err(|_| l("State unavailable", "État indisponible"))?;
-        if result.stopped {
-            resistant.remove(&key);
-        } else {
-            resistant.insert(key);
-        }
-    }
-    result
 }
 
 /// Stops the services of a project group shown in the window.
@@ -180,69 +127,28 @@ async fn stop_services(
     ids: Vec<String>,
     force: bool,
     state: tauri::State<'_, Inventory>,
+    gate: tauri::State<'_, StopGate>,
 ) -> Result<StopResult, String> {
+    let inventory = state.services();
     let services = ids
         .iter()
-        .map(|id| find(&state, id))
+        .map(|id| find(&inventory, id))
         .collect::<Result<Vec<_>, _>>()?;
     if services.is_empty() {
         return Err(l("No service to stop", "Aucun service à arrêter").into());
     }
-    let key = |id: &str| format!("Group:{id}");
     // Processes only: containers are never forced.
-    let processes: Vec<String> = services
+    let keys = services
         .iter()
         .filter(|s| s.container_id.is_none())
-        .map(|s| key(&s.id))
+        .map(|s| StopKey::group(&s.id))
         .collect();
-    if force {
-        let resistant = state
-            .resistant
-            .lock()
-            .map_err(|_| l("State unavailable", "État indisponible"))?;
-        if processes.is_empty() || processes.iter().any(|k| !resistant.contains(k)) {
-            return Err(l(
-                "Try a normal stop first.",
-                "Essayez d’abord un arrêt normal.",
-            )
-            .into());
-        }
-    }
-    let inventory = state
-        .snapshot
-        .lock()
-        .map_err(|_| l("Inventory unavailable", "Inventaire indisponible"))?
-        .as_ref()
-        .map(|s| s.services.clone())
-        .unwrap_or_default();
-    if state
-        .stopping
-        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-        .is_err()
-    {
-        return Err(l(
-            "A stop is already in progress. Please wait a moment.",
-            "Un arrêt est déjà en cours. Patientez un instant.",
-        )
-        .into());
-    }
-    let result = tauri::async_runtime::spawn_blocking(move || {
-        actions::stop_many(&services, &inventory, force)
+    gate.run(keys, force, move || {
+        let stop = actions::stop_many(&services, &inventory, force)?;
+        let resisting = stop.resisting.iter().map(|id| StopKey::group(id)).collect();
+        Ok((stop.result, resisting))
     })
     .await
-    .map_err(|e| e.to_string())
-    .and_then(|result| result);
-    state.stopping.store(false, Ordering::SeqCst);
-    let stop = result?;
-    let mut resistant = state
-        .resistant
-        .lock()
-        .map_err(|_| l("State unavailable", "État indisponible"))?;
-    for k in &processes {
-        resistant.remove(k);
-    }
-    resistant.extend(stop.resisting.iter().map(|id| key(id)));
-    Ok(stop.result)
 }
 
 /// Samples CPU and memory, per process and for the whole Mac.
@@ -250,23 +156,13 @@ async fn stop_services(
 async fn sample_activity(
     state: tauri::State<'_, Activity>,
 ) -> Result<monitor::ActivitySnapshot, String> {
-    let previous = state
-        .counters
-        .lock()
-        .map_err(|_| l("State unavailable", "État indisponible"))?
-        .take();
+    let previous = lock(&state.counters).take();
     let (snapshot, counters) =
         tauri::async_runtime::spawn_blocking(move || monitor::sample(previous))
             .await
             .map_err(|e| e.to_string())??;
-    *state
-        .counters
-        .lock()
-        .map_err(|_| l("State unavailable", "État indisponible"))? = Some(counters);
-    *state
-        .last
-        .lock()
-        .map_err(|_| l("State unavailable", "État indisponible"))? = Some(snapshot.clone());
+    *lock(&state.counters) = Some(counters);
+    *lock(&state.last) = Some(snapshot.clone());
     Ok(snapshot)
 }
 
@@ -276,17 +172,13 @@ async fn stop_activity(
     ids: Vec<String>,
     force: bool,
     activity: tauri::State<'_, Activity>,
-    state: tauri::State<'_, Inventory>,
+    gate: tauri::State<'_, StopGate>,
 ) -> Result<StopResult, String> {
     if ids.is_empty() {
         return Err(l("No process to stop", "Aucun processus à arrêter").into());
     }
-    let key = |id: &str| format!("Activity:{id}");
     let targets = {
-        let last = activity
-            .last
-            .lock()
-            .map_err(|_| l("State unavailable", "État indisponible"))?;
+        let last = lock(&activity.last);
         let snapshot = last.as_ref().ok_or(l(
             "No sample yet. Refresh the list.",
             "Aucun relevé pour l’instant. Actualisez la liste.",
@@ -295,46 +187,15 @@ async fn stop_activity(
             .map(|id| monitor::resolve(snapshot, id).map(|t| (id.clone(), t)))
             .collect::<Result<Vec<_>, _>>()?
     };
-    if force {
-        let resistant = state
-            .resistant
-            .lock()
-            .map_err(|_| l("State unavailable", "État indisponible"))?;
-        if ids.iter().any(|id| !resistant.contains(&key(id))) {
-            return Err(l(
-                "Try a normal stop first.",
-                "Essayez d’abord un arrêt normal.",
-            )
-            .into());
-        }
-    }
-    if state
-        .stopping
-        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-        .is_err()
-    {
-        return Err(l(
-            "A stop is already in progress. Please wait a moment.",
-            "Un arrêt est déjà en cours. Patientez un instant.",
-        )
-        .into());
-    }
-    let result =
-        tauri::async_runtime::spawn_blocking(move || actions::stop_activity(targets, force))
-            .await
-            .map_err(|e| e.to_string())
-            .and_then(|result| result);
-    state.stopping.store(false, Ordering::SeqCst);
-    let stop = result?;
-    let mut resistant = state
-        .resistant
-        .lock()
-        .map_err(|_| l("State unavailable", "État indisponible"))?;
-    for id in &ids {
-        resistant.remove(&key(id));
-    }
-    resistant.extend(stop.resisting.iter().map(|id| key(id)));
-    Ok(stop.result)
+    let keys = ids.into_iter().map(StopKey::Activity).collect();
+    gate.run(keys, force, move || {
+        let stop = actions::stop_activity(targets, force)?;
+        Ok((
+            stop.result,
+            stop.resisting.into_iter().map(StopKey::Activity).collect(),
+        ))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -343,7 +204,7 @@ async fn open_port(
     port: u16,
     state: tauri::State<'_, Inventory>,
 ) -> Result<(), String> {
-    if !find(&state, &id)?.ports.contains(&port) {
+    if !find(&state.services(), &id)?.ports.contains(&port) {
         return Err(l("Port not in the inventory", "Port absent de l’inventaire").into());
     }
     tauri::async_runtime::spawn_blocking(move || {
@@ -364,8 +225,24 @@ async fn open_folder(
     editor: Option<String>,
     state: tauri::State<'_, Inventory>,
 ) -> Result<String, String> {
-    let service = find(&state, &id)?;
+    let service = find(&state.services(), &id)?;
     tauri::async_runtime::spawn_blocking(move || actions::open_folder(&service, editor.as_deref()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Phones and emulators seen by ADB, installed emulators, USB phones ADB does not see.
+#[tauri::command]
+async fn scan_android() -> Result<android::AndroidSnapshot, String> {
+    tauri::async_runtime::spawn_blocking(android::snapshot)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Starts an installed emulator; the backend checks the name against the AVD list.
+#[tauri::command]
+async fn launch_emulator(name: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || android::launch(&name))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -381,8 +258,10 @@ fn get_settings() -> Settings {
 }
 
 #[tauri::command]
-fn save_settings(settings: Settings) -> Result<Settings, String> {
-    settings::save(settings)
+fn save_settings(app: AppHandle, settings: Settings) -> Result<Settings, String> {
+    let saved = settings::save(settings)?;
+    tray::refresh(&app);
+    Ok(saved)
 }
 
 #[tauri::command]
@@ -409,7 +288,9 @@ pub fn run() {
             Some(vec!["--hidden"]),
         ))
         .manage(Inventory::default())
+        .manage(StopGate::default())
         .manage(Activity::default())
+        .manage(tray::TrayState::default())
         .invoke_handler(tauri::generate_handler![
             scan_services,
             stop_service,
@@ -418,6 +299,8 @@ pub fn run() {
             stop_activity,
             open_port,
             open_folder,
+            scan_android,
+            launch_emulator,
             list_editors,
             get_settings,
             save_settings,
@@ -442,7 +325,7 @@ pub fn run() {
                 tray::show_window(app.handle());
             }
             refresh_in_background(app.handle().clone());
-            start_tray_refresh(app.handle().clone());
+            start_vitals(app.handle().clone());
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -467,4 +350,27 @@ pub fn print_snapshot() -> Result<(), String> {
         serde_json::to_string_pretty(&scan::snapshot()?).map_err(|e| e.to_string())?
     );
     Ok(())
+}
+
+pub fn print_android() {
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&android::snapshot()).unwrap_or_default()
+    );
+}
+
+/// Menu bar title and menu lines, as Portlight would show them now.
+pub fn print_vitals() {
+    let settings = settings::load();
+    let mut sampler = vitals::Sampler::default();
+    sampler.sample();
+    std::thread::sleep(Duration::from_secs(1));
+    let sample = sampler.sample();
+    println!("{}", vitals::title(&sample, &settings.tray_metrics));
+    for alert in vitals::alerts(&sample) {
+        println!("⚠︎ {}", vitals::alert_text(&alert));
+    }
+    for (_, line) in vitals::lines(&sample) {
+        println!("{line}");
+    }
 }

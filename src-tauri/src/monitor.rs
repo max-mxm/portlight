@@ -10,8 +10,8 @@
 use crate::i18n::l;
 use crate::{
     model::ProcessSummary,
+    policy,
     process::{self, ProcessEntry},
-    scan,
     sensors::{self, Sensors},
 };
 use serde::Serialize;
@@ -120,7 +120,7 @@ const STALE: Duration = Duration::from_secs(10);
 /// First sample: short wait so that the first CPU figures are real.
 const WARM_UP: Duration = Duration::from_millis(500);
 
-fn sysctl<T: Copy>(name: &str) -> Option<T> {
+pub(crate) fn sysctl<T: Copy>(name: &str) -> Option<T> {
     let name = CString::new(name).ok()?;
     let mut value: T = unsafe { std::mem::zeroed() };
     let mut size = std::mem::size_of::<T>();
@@ -143,7 +143,7 @@ fn host() -> libc::mach_port_t {
 }
 
 /// user, system, idle, nice ticks of all cores together.
-fn cpu_ticks() -> [u32; 4] {
+pub(crate) fn cpu_ticks() -> [u32; 4] {
     let mut info: libc::host_cpu_load_info = unsafe { std::mem::zeroed() };
     let mut count = (std::mem::size_of::<libc::host_cpu_load_info>()
         / std::mem::size_of::<libc::integer_t>())
@@ -180,7 +180,7 @@ pub fn cpu_share(before: [u32; 4], after: [u32; 4]) -> (f32, f32) {
 }
 
 /// Used memory as Activity Monitor counts it: app memory, wired, compressed.
-fn memory_used(page: u64) -> u64 {
+pub(crate) fn memory_used(page: u64) -> u64 {
     let mut info: libc::vm_statistics64 = unsafe { std::mem::zeroed() };
     let mut count = libc::HOST_VM_INFO64_COUNT;
     let status = unsafe {
@@ -198,7 +198,7 @@ fn memory_used(page: u64) -> u64 {
     (app + info.wire_count as u64 + info.compressor_page_count as u64) * page
 }
 
-fn cores() -> u32 {
+pub(crate) fn cores() -> u32 {
     sysctl::<i32>("hw.logicalcpu").unwrap_or(1).max(1) as u32
 }
 
@@ -281,15 +281,6 @@ pub fn bundle(path: &str) -> Option<&str> {
     path.find(".app/").map(|index| &path[..index + 4])
 }
 
-/// macOS services stay protected; apps in /System/Applications (Notes,
-/// Safari…) can be quit like any other.
-pub fn native(path: &str) -> bool {
-    (path.starts_with("/System/") && !path.contains("/Applications/"))
-        || ["/usr/libexec/", "/usr/sbin/", "/sbin/"]
-            .iter()
-            .any(|prefix| path.starts_with(prefix))
-}
-
 pub fn protection(
     entry: &ProcessEntry,
     name: &str,
@@ -303,14 +294,11 @@ pub fn protection(
         ))
     } else if entry.pid == std::process::id() {
         Some(l("This is Portlight itself.", "C’est Portlight lui-même."))
-    } else if scan::container_engine(name)
-        || bundle(path).is_some_and(|b| scan::container_engine(&app_name(b)))
+    } else if policy::container_engine(name)
+        || bundle(path).is_some_and(|b| policy::container_engine(&app_name(b)))
     {
-        Some(l(
-            "The container engine is protected. Stop the relevant container.",
-            "Le moteur de conteneurs est protégé. Arrêtez le conteneur concerné.",
-        ))
-    } else if native(path) {
+        Some(policy::container_engine_reason())
+    } else if policy::macos_service(path) {
         Some(l("macOS service, protected.", "Service de macOS, protégé."))
     } else if entry.zombie {
         Some(l(
@@ -387,12 +375,13 @@ pub fn sample(previous: Option<Counters>) -> Result<(ActivitySnapshot, Counters)
     let table = process::table()?;
     let now = Instant::now();
     let wall = now.duration_since(previous.at).as_nanos().max(1) as f64;
-    let cpu = cpu_share(previous.cpu_ticks, cpu_ticks());
+    let ticks = cpu_ticks();
+    let cpu = cpu_share(previous.cpu_ticks, ticks);
     let cores = cores();
     let own_uid = unsafe { libc::geteuid() };
     let mut next = Counters {
         at: now,
-        cpu_ticks: cpu_ticks(),
+        cpu_ticks: ticks,
         processes: HashMap::new(),
     };
     let mut infos = Vec::with_capacity(table.len());
@@ -603,19 +592,10 @@ mod tests {
     }
 
     #[test]
-    fn bundles_and_native_paths() {
+    fn bundles() {
         let helper = "/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Helpers/Google Chrome Helper (Renderer).app/Contents/MacOS/Google Chrome Helper (Renderer)";
         assert_eq!(bundle(helper), Some("/Applications/Google Chrome.app"));
         assert_eq!(bundle("/opt/homebrew/bin/node"), None);
-        assert!(native(
-            "/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder"
-        ));
-        assert!(native("/usr/libexec/trustd"));
-        assert!(!native(
-            "/System/Applications/Notes.app/Contents/MacOS/Notes"
-        ));
-        assert!(!native("/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app/Contents/MacOS/Safari"));
-        assert!(!native("/usr/bin/ssh"));
     }
 
     #[test]

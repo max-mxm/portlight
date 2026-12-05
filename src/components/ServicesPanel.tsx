@@ -18,12 +18,11 @@ import type { Service, Snapshot, StopRequest, View } from "../types";
 import { ServiceRow } from "./ServiceRow";
 import { useT } from "../i18n";
 import { useCollapsed } from "../hooks/useCollapsed";
-import { resistantKey } from "../services";
+import { resistantKey, type ServiceGroup } from "../services";
 import { clockLabel, guideHours, guideTicks, thresholdAt } from "../guide";
 interface Props {
   project: string;
   view: View;
-  visible: Service[];
   query: string;
   setQuery: (v: string) => void;
   searchRef: RefObject<HTMLInputElement | null>;
@@ -31,8 +30,9 @@ interface Props {
   setSort: (v: "project" | "age") => void;
   loading: boolean;
   snapshot: Snapshot | null;
-  groups: [string, Service[]][];
-  busy: string | null;
+  groups: ServiceGroup[];
+  /** What is being stopped; null when no stop runs. */
+  busy: string[] | null;
   resistant: Set<string>;
   setDetails: (s: Service) => void;
   setConfirm: (value: StopRequest) => void;
@@ -45,7 +45,6 @@ interface Props {
 export function ServicesPanel({
   project,
   view,
-  visible,
   query,
   setQuery,
   searchRef,
@@ -66,7 +65,7 @@ export function ServicesPanel({
   const t = useT();
   const l = t.services;
   const { collapsed, toggle, setAll } = useCollapsed();
-  const names = groups.map(([name]) => name);
+  const names = groups.map((g) => g.id);
   const allCollapsed = names.length > 0 && names.every((n) => collapsed.has(n));
   const g = t.guide;
   const scannedAt = snapshot?.scannedAt ?? 0;
@@ -81,13 +80,7 @@ export function ServicesPanel({
     const members = items.filter(
       (s) => s.stoppable && (!force || s.kind !== "docker"),
     );
-    if (members.length)
-      setConfirm({
-        service: members[0],
-        force,
-        scope: "project",
-        group: { name, members },
-      });
+    if (members.length) setConfirm({ scope: "project", name, members, force });
   }
   return (
     <section className="services-panel" aria-label={l.label}>
@@ -100,10 +93,10 @@ export function ServicesPanel({
             {filters}
           </div>
         ) : (
-          <div className="panel-title">
-            <h2>{project || (view === "all" ? l.running : t.views[view])}</h2>
-            <span className="count-badge">{visible.length}</span>
-          </div>
+          // The page title already names the view and counts it.
+          <h2 className="sr-only">
+            {project || (view === "all" ? l.running : t.views[view])}
+          </h2>
         )}
         <div className="toolbar-controls">
           {names.length > 1 && (
@@ -207,18 +200,18 @@ export function ServicesPanel({
             <p>{l.loadingText}</p>
           </div>
         ) : groups.length ? (
-          groups.map(([p, items]) => {
+          groups.map(({ id, name, items }) => {
             // A search always shows its matches.
-            const expanded = !collapsed.has(p) || query.trim() !== "";
-            const key = resistantKey("project", p);
+            const expanded = !collapsed.has(id) || query.trim() !== "";
+            const key = resistantKey("project", name);
             const stoppable = items.filter((s) => s.stoppable).length;
             return (
-              <div key={p} role="rowgroup">
+              <div key={id} role="rowgroup">
                 <div className="group-heading">
                   <button
                     className="group-toggle"
                     aria-expanded={expanded}
-                    onClick={() => toggle(p)}
+                    onClick={() => toggle(id)}
                   >
                     <ChevronRight
                       aria-hidden="true"
@@ -226,18 +219,18 @@ export function ServicesPanel({
                       className="group-chevron"
                     />
                     <Folder aria-hidden="true" size={15} />
-                    <strong>{p}</strong>
+                    <strong>{name}</strong>
                     <span>{l.count(items.length)}</span>
                   </button>
                   {sort === "project" && stoppable > 0 && (
                     <button
                       className="stop-button group-stop"
                       disabled={busy !== null}
-                      title={l.stopGroupTitle(p)}
-                      onClick={() => stopGroup(p, items)}
+                      title={l.stopGroupTitle(name)}
+                      onClick={() => stopGroup(name, items)}
                     >
                       <Square aria-hidden="true" size={12} />
-                      {busy === key
+                      {busy?.includes(key)
                         ? t.row.stopping
                         : resistant.has(key)
                           ? l.forceGroup
@@ -250,7 +243,7 @@ export function ServicesPanel({
                     <ServiceRow
                       key={s.id}
                       service={s}
-                      busy={busy === s.id}
+                      busy={busy?.includes(s.id) ?? false}
                       disabled={busy !== null}
                       onDetails={() => setDetails(s)}
                       reviewHours={reviewHours}
@@ -365,17 +358,20 @@ export function ServicesPanel({
         <span>
           <ShieldCheck aria-hidden="true" size={14} /> {l.safety}
         </span>
-        <span>
-          {snapshot
-            ? l.scannedAt(
-                new Date(snapshot.scannedAt).toLocaleTimeString(t.locale, {
-                  hour: "2-digit",
-                  minute: "2-digit",
-                  second: "2-digit",
-                }),
-              )
-            : l.noScan}
-        </span>
+        {/* The guide shows the scan time on its "now" line. */}
+        {simple && (
+          <span>
+            {snapshot
+              ? l.scannedAt(
+                  new Date(snapshot.scannedAt).toLocaleTimeString(t.locale, {
+                    hour: "2-digit",
+                    minute: "2-digit",
+                    second: "2-digit",
+                  }),
+                )
+              : l.noScan}
+          </span>
+        )}
       </div>
     </section>
   );

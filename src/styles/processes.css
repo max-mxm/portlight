@@ -1,0 +1,363 @@
+/* Processes: two minutes of load, then the applications on the same now line. */
+.load-band {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 270px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+.load-chart {
+  min-width: 0;
+  padding: 12px 14px 12px;
+  border-right: 1px solid var(--line);
+}
+.load-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+}
+.load-band h2 {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+}
+.legend-item b {
+  color: var(--text);
+  font-weight: 700;
+}
+.legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.key.programs {
+  background: var(--programs);
+}
+.key.kernel {
+  background: var(--kernel);
+}
+.cpu-chart {
+  position: relative;
+  height: 118px;
+  margin: 14px 0 6px 32px;
+}
+.cpu-chart svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.area-programs {
+  fill: var(--programs);
+}
+.area-kernel {
+  fill: var(--kernel);
+}
+.grid-line {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 1px;
+  background: var(--rule);
+}
+.y-label {
+  position: absolute;
+  left: -32px;
+  transform: translateY(-50%);
+  color: var(--muted);
+  font-family: "JetBrains Mono Variable", monospace;
+  font-size: 10px;
+}
+.cpu-chart .now-line {
+  z-index: 1;
+}
+.load-memory {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 16px;
+}
+.load-memory .big {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 28px;
+  font-weight: 700;
+  letter-spacing: -0.3px;
+}
+.load-memory .big small {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0;
+}
+.memory-meter {
+  display: flex;
+  height: 10px;
+  border: 1px solid var(--text);
+}
+.memory-meter > span {
+  background: var(--text);
+}
+.pressure {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 700;
+}
+.memory-pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.memory-pair b,
+.figure-strip b,
+.sensor-strip b {
+  font-family: "JetBrains Mono Variable", monospace;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+  font-weight: 700;
+}
+.memory-pair b {
+  display: block;
+  font-size: 15px;
+}
+.sensor-strip,
+.figure-strip {
+  display: flex;
+  margin-bottom: 14px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+.sensor-strip {
+  border-top: 0;
+}
+.sensor-strip > div,
+.figure-strip > div {
+  flex: 1;
+  min-width: 0;
+  padding: 9px 14px;
+  border-right: 1px solid var(--rule);
+}
+.sensor-strip > div:last-child,
+.figure-strip > div:last-child {
+  border-right: 0;
+}
+.sensor-strip > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.sensor-strip b {
+  font-size: 14px;
+}
+.sensor-strip small,
+.figure-strip small {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.figure-strip > div {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 14px;
+}
+.figure-strip > div > span {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+}
+.figure-strip b {
+  font-size: 19px;
+  white-space: nowrap;
+}
+.figure-strip > div.warn small,
+.sensor-strip > div.warn small {
+  color: var(--text);
+}
+.figure-strip > div.warn small::before,
+.sensor-strip > div.warn small::before {
+  content: "";
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+  background: var(--yellow);
+}
+.activity-table.guide .activity-row {
+  grid-template-columns:
+    34px 66px minmax(150px, 0.8fr) minmax(0, 1.3fr)
+    92px 112px;
+  grid-template-areas: "check ident name trail memory actions";
+}
+.activity-table.guide .activity-row > :nth-child(1) {
+  grid-area: check;
+}
+.activity-table.guide .activity-row > :nth-child(2) {
+  grid-area: name;
+}
+.activity-table.guide .activity-row > :nth-child(3) {
+  grid-area: ident;
+}
+.activity-table.guide .activity-row > :nth-child(4) {
+  grid-area: trail;
+}
+.activity-table.guide .activity-row > :nth-child(5) {
+  grid-area: memory;
+}
+.activity-table.guide .activity-row > :nth-child(6) {
+  grid-area: actions;
+}
+.activity-ident {
+  display: inline-grid;
+  place-items: center;
+  width: 54px;
+  height: 26px;
+  background: var(--h0);
+  color: var(--h0-ink);
+  font-family: "JetBrains Mono Variable", monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 12.5px;
+  font-weight: 700;
+}
+.activity-ident.h1,
+.activity-ident.h2 {
+  color: var(--h0-ink);
+}
+.activity-ident.h3 {
+  color: var(--h3-ink);
+}
+.activity-ident.h4 {
+  color: var(--h4-ink);
+}
+.activity-trail {
+  position: relative;
+  align-self: stretch;
+  display: flex;
+  align-items: center;
+  padding-right: 12px;
+}
+.activity-trail::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 8px;
+  bottom: 0;
+  width: 2px;
+  background: var(--now);
+}
+.heat-strip {
+  display: grid;
+  grid-template-columns: repeat(60, minmax(0, 1fr));
+  gap: 1px;
+  width: 100%;
+  height: 20px;
+}
+.h0 {
+  background: var(--h0);
+}
+.h1 {
+  background: var(--h1);
+}
+.h2 {
+  background: var(--h2);
+}
+.h3 {
+  background: var(--h3);
+}
+.h4 {
+  background: var(--h4);
+}
+.activity-row.kernel .heat-strip,
+.activity-row.kernel .activity-ident {
+  filter: saturate(0.15);
+}
+.trail-heading {
+  position: relative;
+  align-self: stretch;
+  margin-right: 12px;
+}
+.trail-heading > span {
+  position: absolute;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  font-family: "JetBrains Mono Variable", monospace;
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0;
+  text-transform: none;
+  white-space: nowrap;
+}
+.trail-heading > span:first-child {
+  transform: translate(0, -50%);
+}
+.trail-heading > span:last-child {
+  transform: translate(-100%, -50%);
+}
+.heat-keys {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+.heat-keys > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: "JetBrains Mono Variable", monospace;
+  font-size: 11px;
+}
+.cpu-now {
+  font-family: "JetBrains Mono Variable", monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 15px;
+  font-weight: 700;
+}
+/* Simplified strip: CPU and memory carry two facts each. */
+.figure-strip > div:nth-child(-n + 2) {
+  flex: 1.6;
+}
+@media (max-width: 1050px) {
+  .activity-table.guide .activity-row {
+    grid-template-columns:
+      30px 62px minmax(130px, 1fr) minmax(0, 1fr)
+      84px 104px;
+    padding-inline: 12px;
+  }
+  .load-band {
+    grid-template-columns: minmax(0, 1fr) 220px;
+  }
+  .sensor-strip,
+  .figure-strip {
+    flex-wrap: wrap;
+  }
+  .sensor-strip > div,
+  .figure-strip > div {
+    flex-basis: 25%;
+    border-bottom: 1px solid var(--rule);
+  }
+}
+@media (max-width: 900px) {
+  .load-band {
+    grid-template-columns: 1fr;
+  }
+  .load-chart {
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+}

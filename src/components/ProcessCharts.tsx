@@ -62,7 +62,6 @@ export function CpuChart({
   const programs = samples.map((h) => clamp(h.programs));
   const total = samples.map((h, i) => clamp(programs[i] + h.kernel));
   const offset = HISTORY - samples.length;
-  const last = total.at(-1);
   return (
     <div className="cpu-chart" role="img" aria-label={label}>
       <span className="grid-line" style={{ top: "0%" }} />
@@ -90,14 +89,6 @@ export function CpuChart({
         </svg>
       )}
       <span className="now-line" />
-      {last !== undefined && (
-        <span
-          className="end-label mono"
-          style={{ top: `${Math.min(88, Math.max(0, 100 - last - 12))}%` }}
-        >
-          {Math.round(last)} %
-        </span>
-      )}
     </div>
   );
 }
